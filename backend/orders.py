@@ -5,6 +5,7 @@ After a payment:   1. place_orders   sends the order to the store
 If it goes wrong:  3. refund_failed_orders gives the money back
 """
 
+import asyncio
 import hashlib
 import hmac
 import time
@@ -15,7 +16,7 @@ from pydantic import BaseModel
 
 import payments
 from config import get_setting
-from db import database
+from db import database, reading
 from notify import notify
 from purchases import get_items, purchase_name
 
@@ -38,12 +39,12 @@ TITLES = {
 
 
 async def place_orders():
-    with database() as db:
-        rows = db.execute("SELECT * FROM purchases WHERE status = 'paid' AND delivery_status IS NULL").fetchall()
-        waiting = [(row, get_items(db, row["id"])) for row in rows]
-    for purchase, items in waiting:
+    with reading() as db:
+        waiting = db.execute("SELECT * FROM purchases WHERE status = 'paid' AND delivery_status IS NULL").fetchall()
+        items = get_items(db, [purchase["id"] for purchase in waiting])
+    for purchase in waiting:
         try:
-            await place_order(purchase, items)
+            await place_order(purchase, items[purchase["id"]])
         except httpx.HTTPError as error:
             print(f"Order for purchase {purchase['id']} not placed, will retry: {type(error).__name__}")
 
@@ -67,7 +68,7 @@ async def place_order(purchase, items):
             return
         response.raise_for_status()
         db.execute(
-            "UPDATE purchases SET delivery_status = COALESCE(delivery_status, 'placed'), tracking_number = ? WHERE id = ?",
+            "UPDATE purchases SET delivery_status = COALESCE(delivery_status, 'placed'), tracking_number = %s WHERE id = %s",
             (response.json()["tracking_number"], purchase["id"]),
         )
 
@@ -100,26 +101,29 @@ async def store_webhook(
     if abs(time.time() - int(x_store_time)) > 300:
         raise HTTPException(401, "This message is too old.")
 
-    event = StoreEvent.model_validate_json(body)
-    with database() as db:
-        purchase = db.execute("SELECT * FROM purchases WHERE payment_id = ?", (event.reference,)).fetchone()
-        if purchase and event.status in TITLES:
-            db.execute("UPDATE purchases SET tracking_number = ? WHERE id = ?", (event.tracking_number, purchase["id"]))
-            add_event(db, purchase, event.number, event.status, event.message, event.place, event.time)
+    await asyncio.to_thread(save_event, StoreEvent.model_validate_json(body))
     return {}
+
+
+def save_event(event):
+    with database() as db:
+        purchase = db.execute("SELECT * FROM purchases WHERE payment_id = %s", (event.reference,)).fetchone()
+        if purchase and event.status in TITLES:
+            db.execute("UPDATE purchases SET tracking_number = %s WHERE id = %s", (event.tracking_number, purchase["id"]))
+            add_event(db, purchase, event.number, event.status, event.message, event.place, event.time)
 
 
 def add_event(db, purchase, number, status, message, place, moment):
     # The store may send the same event twice. The second one changes nothing.
     is_new = db.execute(
-        "INSERT OR IGNORE INTO delivery_events VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO delivery_events VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
         (purchase["id"], number, status, message, place, moment),
     ).rowcount
     if not is_new:
         return
     db.execute(
-        "UPDATE purchases SET delivery_status = (SELECT status FROM delivery_events WHERE purchase_id = ?"
-        " ORDER BY number DESC LIMIT 1) WHERE id = ?",
+        "UPDATE purchases SET delivery_status = (SELECT status FROM delivery_events WHERE purchase_id = %s"
+        " ORDER BY number DESC LIMIT 1) WHERE id = %s",
         (purchase["id"], purchase["id"]),
     )
     notify(db, purchase["user_id"], "delivery", f"{TITLES[status]}: {purchase_name(db, purchase['id'])}", "Purchases")
@@ -129,8 +133,8 @@ def add_event(db, purchase, number, status, message, place, moment):
 
 
 async def refund_failed_orders():
-    with database() as db:
-        failed = db.execute("SELECT * FROM purchases WHERE status = 'paid' AND delivery_status IN (?, ?)", FAILED).fetchall()
+    with reading() as db:
+        failed = db.execute("SELECT * FROM purchases WHERE status = 'paid' AND delivery_status = ANY(%s)", (list(FAILED),)).fetchall()
     for purchase in failed:
         try:
             await payments.refund(purchase["payment_id"])
@@ -138,6 +142,9 @@ async def refund_failed_orders():
             print(f"Refund for purchase {purchase['id']} failed, will retry: {error.detail}")
             continue
         with database() as db:
-            db.execute("UPDATE purchases SET status = 'refunded' WHERE id = ?", (purchase["id"],))
-            text = f"Refunded ${purchase['total'] / 100:,.2f}: {purchase_name(db, purchase['id'])}"
-            notify(db, purchase["user_id"], "payment", text, "Purchases")
+            changed = db.execute(
+                "UPDATE purchases SET status = 'refunded' WHERE id = %s AND status = 'paid'", (purchase["id"],)
+            ).rowcount
+            if changed:
+                text = f"Refunded ${purchase['total'] / 100:,.2f}: {purchase_name(db, purchase['id'])}"
+                notify(db, purchase["user_id"], "payment", text, "Purchases")

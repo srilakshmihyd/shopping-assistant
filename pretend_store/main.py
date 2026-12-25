@@ -11,15 +11,17 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
 import time
 from contextlib import asynccontextmanager, contextmanager
+from functools import cache
 from pathlib import Path
 from typing import Literal
 
 import httpx
 from dotenv import dotenv_values
 from fastapi import Depends, FastAPI, Header, HTTPException
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 FOLDER = Path(__file__).parent
@@ -49,7 +51,7 @@ CREATE TABLE IF NOT EXISTS orders (
     items TEXT NOT NULL,             -- JSON
     scenario TEXT NOT NULL,
     tracking_number TEXT NOT NULL,
-    next_step_at REAL NOT NULL
+    next_step_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (
     order_id TEXT NOT NULL REFERENCES orders(id),
@@ -57,28 +59,44 @@ CREATE TABLE IF NOT EXISTS events (
     status TEXT NOT NULL,
     message TEXT NOT NULL,
     place TEXT NOT NULL,
-    time REAL NOT NULL,
+    time DOUBLE PRECISION NOT NULL,
     sent INTEGER NOT NULL DEFAULT 0, -- 1 when the shop has received it
     PRIMARY KEY (order_id, number)
 );
 """
 
 
+@cache
+def get_pool():
+    return ConnectionPool(
+        kwargs={
+            "host": get_setting("DB_HOST"),
+            "dbname": get_setting("DB_NAME", "pretend_store"),
+            "user": get_setting("DB_USER"),
+            "password": get_setting("DB_PASSWORD"),
+            "sslmode": get_setting("DB_SSLMODE", "require"),
+            "connect_timeout": 10,
+            "autocommit": True,
+            "row_factory": dict_row,
+        },
+        min_size=1,
+        max_size=int(get_setting("DB_POOL_SIZE", 2)),
+        check=ConnectionPool.check_connection,
+        open=True,
+    )
+
+
 @contextmanager
 def database():
-    connection = sqlite3.connect(get_setting("DB_FILE", FOLDER / "store.db"), timeout=10)
-    connection.row_factory = sqlite3.Row
-    try:
-        with connection:
-            yield connection
-    finally:
-        connection.close()
+    with get_pool().connection() as db, db.transaction():
+        yield db
 
 
 @asynccontextmanager
 async def lifespan(app):
     with database() as db:
-        db.executescript(TABLES)
+        db.execute("SELECT pg_advisory_xact_lock(1)")  # one copy at a time
+        db.execute(TABLES)
     background = asyncio.create_task(run_forever())
     yield
     background.cancel()
@@ -115,7 +133,7 @@ def create_order(order: NewOrder):
     with database() as db:
         # Asking twice with the same reference must not order twice.
         db.execute(
-            "INSERT OR IGNORE INTO orders VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO orders VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
             (
                 f"order_{secrets.token_hex(6)}",
                 order.reference,
@@ -125,18 +143,18 @@ def create_order(order: NewOrder):
                 time.time(),
             ),
         )
-        row = db.execute("SELECT * FROM orders WHERE reference = ?", (order.reference,)).fetchone()
+        row = db.execute("SELECT * FROM orders WHERE reference = %s", (order.reference,)).fetchone()
     return {"id": row["id"], "tracking_number": row["tracking_number"]}
 
 
 @app.get("/orders/{order_id}", dependencies=[Depends(check_key)])
 def read_order(order_id: str):
     with database() as db:
-        order = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        order = db.execute("SELECT * FROM orders WHERE id = %s", (order_id,)).fetchone()
         if not order:
             raise HTTPException(404, "Order not found.")
-        events = db.execute("SELECT * FROM events WHERE order_id = ? ORDER BY number", (order_id,)).fetchall()
-    return {**dict(order), "items": json.loads(order["items"]), "events": [dict(e) for e in events]}
+        events = db.execute("SELECT * FROM events WHERE order_id = %s ORDER BY number", (order_id,)).fetchall()
+    return {**order, "items": json.loads(order["items"]), "events": events}
 
 
 # Delivering, and telling the shop about it
@@ -146,14 +164,14 @@ def move_orders():
     """Give every order that is due its next event."""
     step_seconds = float(get_setting("STEP_SECONDS", 20))
     with database() as db:
-        for order in db.execute("SELECT * FROM orders WHERE next_step_at <= ?", (time.time(),)).fetchall():
-            done = db.execute("SELECT COUNT(*) FROM events WHERE order_id = ?", (order["id"],)).fetchone()[0]
+        for order in db.execute("SELECT * FROM orders WHERE next_step_at <= %s FOR UPDATE SKIP LOCKED", (time.time(),)).fetchall():
+            done = db.execute("SELECT COUNT(*) AS n FROM events WHERE order_id = %s", (order["id"],)).fetchone()["n"]
             steps = SCENARIOS[order["scenario"]]
             if done < len(steps):
-                db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, 0)", (order["id"], done + 1, *steps[done], time.time()))
+                db.execute("INSERT INTO events VALUES (%s, %s, %s, %s, %s, %s, 0)", (order["id"], done + 1, *steps[done], time.time()))
             finished = done + 1 >= len(steps)
             db.execute(
-                "UPDATE orders SET next_step_at = ? WHERE id = ?",
+                "UPDATE orders SET next_step_at = %s WHERE id = %s",
                 (float("inf") if finished else time.time() + step_seconds, order["id"]),
             )
 
@@ -188,7 +206,7 @@ async def send_webhooks():
                 failed.add(event["order_id"])
                 continue
             with database() as db:
-                db.execute("UPDATE events SET sent = 1 WHERE order_id = ? AND number = ?", (event["order_id"], event["number"]))
+                db.execute("UPDATE events SET sent = 1 WHERE order_id = %s AND number = %s", (event["order_id"], event["number"]))
 
 
 async def run_forever():

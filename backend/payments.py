@@ -3,6 +3,8 @@
 Card numbers are typed on Stripe's own page. We only ever see "Visa, 4242".
 """
 
+import asyncio
+
 import httpx
 from fastapi import HTTPException
 
@@ -58,9 +60,13 @@ async def get_customer(user):
     customer = await ask_stripe(
         "POST", "/customers", {"email": user["email"]}, idempotency_key=f"customer-{user['email']}"
     )
-    with database() as db:
-        db.execute("UPDATE users SET stripe_customer = ? WHERE id = ?", (customer["id"], user["id"]))
+    await asyncio.to_thread(save_customer, user["id"], customer["id"])
     return customer["id"]
+
+
+def save_customer(user_id, customer_id):
+    with database() as db:
+        db.execute("UPDATE users SET stripe_customer = %s WHERE id = %s", (customer_id, user_id))
 
 
 async def card_page(user, return_page):

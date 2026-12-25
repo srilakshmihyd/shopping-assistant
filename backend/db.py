@@ -1,13 +1,16 @@
-"""The database: one SQLite file. Money in purchases is stored in cents."""
+"""The database: PostgreSQL. Money in purchases is stored in cents."""
 
-import sqlite3
 from contextlib import contextmanager
+from functools import cache
 
-from config import FOLDER, get_setting
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from config import get_setting
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY,
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     settings TEXT NOT NULL,          -- JSON
@@ -16,7 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
-    expires_at REAL NOT NULL
+    expires_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS products (
     id TEXT PRIMARY KEY,
@@ -25,35 +28,35 @@ CREATE TABLE IF NOT EXISTS products (
     link TEXT NOT NULL,
     image TEXT,
     delivery TEXT,
-    price REAL NOT NULL,
+    price DOUBLE PRECISION NOT NULL,
     in_stock INTEGER,                -- 1, 0, or NULL when we don't know
     page_token TEXT,                 -- Google needs this to look a product up again
-    checked_at REAL NOT NULL,
-    next_check_at REAL NOT NULL
+    checked_at DOUBLE PRECISION NOT NULL,
+    next_check_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS watchlist (
     user_id INTEGER NOT NULL REFERENCES users(id),
     product_id TEXT NOT NULL REFERENCES products(id),
-    added_at REAL NOT NULL,
+    added_at DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (user_id, product_id)
 );
 CREATE TABLE IF NOT EXISTS cart (
     user_id INTEGER NOT NULL REFERENCES users(id),
     product_id TEXT NOT NULL REFERENCES products(id),
     quantity INTEGER NOT NULL,
-    added_at REAL NOT NULL,
+    added_at DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (user_id, product_id)
 );
 -- One purchase is one payment. It can hold several products.
 CREATE TABLE IF NOT EXISTS purchases (
-    id INTEGER PRIMARY KEY,
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
     tax INTEGER NOT NULL,
     total INTEGER NOT NULL,          -- products and tax together
     status TEXT NOT NULL,            -- waiting, paying, paid, refunded, store, rejected
     attempt INTEGER NOT NULL DEFAULT 1,
     card TEXT,
-    updated_at REAL NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL,
     payment_id TEXT UNIQUE,          -- Stripe's name for the payment
     scenario TEXT NOT NULL DEFAULT 'normal',
     delivery_status TEXT,            -- NULL until the store has the order
@@ -65,7 +68,7 @@ CREATE TABLE IF NOT EXISTS delivery_events (
     status TEXT NOT NULL,
     message TEXT NOT NULL,
     place TEXT NOT NULL,
-    time REAL NOT NULL,
+    time DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (purchase_id, number)
 );
 CREATE TABLE IF NOT EXISTS purchase_items (
@@ -76,31 +79,60 @@ CREATE TABLE IF NOT EXISTS purchase_items (
     PRIMARY KEY (purchase_id, product_id)
 );
 CREATE TABLE IF NOT EXISTS notifications (
-    id INTEGER PRIMARY KEY,
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
     text TEXT NOT NULL,
     page TEXT NOT NULL,
-    created_at REAL NOT NULL
+    created_at DOUBLE PRECISION NOT NULL
 );
+-- Indexes work like the index of a book: they find a user's rows without reading them all.
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires_at);
+CREATE INDEX IF NOT EXISTS watchlist_product ON watchlist (product_id);
+CREATE INDEX IF NOT EXISTS purchases_user ON purchases (user_id, updated_at);
+CREATE INDEX IF NOT EXISTS purchases_status ON purchases (status);
+CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id);
 """
+
+
+@cache
+def get_pool():
+    """Opening a connection is slow and the database allows only a few,
+    so we keep some open and share them. That is called a pool."""
+    return ConnectionPool(
+        kwargs={
+            "host": get_setting("DB_HOST"),
+            "dbname": get_setting("DB_NAME", "shop"),
+            "user": get_setting("DB_USER"),
+            "password": get_setting("DB_PASSWORD"),
+            "sslmode": get_setting("DB_SSLMODE", "require"),  # always encrypted
+            "connect_timeout": 10,
+            "autocommit": True,
+            "row_factory": dict_row,  # each row is a dict, like {"id": 1, "email": ...}
+        },
+        min_size=1,
+        max_size=int(get_setting("DB_POOL_SIZE", 4)),
+        check=ConnectionPool.check_connection,  # replaces connections that have died
+        open=True,
+    )
 
 
 @contextmanager
 def database():
-    """Open the database, save if all went well, undo if something failed."""
-    connection = sqlite3.connect(get_setting("DB_FILE", FOLDER / "shop.db"), timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    try:
-        with connection:
-            yield connection
-    finally:
-        connection.close()
+    """For changes. Saves everything if all went well, or nothing if something failed."""
+    with get_pool().connection() as db, db.transaction():
+        yield db
+
+
+@contextmanager
+def reading():
+    """For looking things up. Quicker, because there is nothing to save or undo."""
+    with get_pool().connection() as db:
+        yield db
 
 
 def create_tables():
     with database() as db:
-        db.executescript(TABLES)
-        # If the server stopped during a payment, let the user try again.
-        # The same attempt number means Stripe will not charge twice.
-        db.execute("UPDATE purchases SET status = 'waiting' WHERE status = 'paying'")
+        # Several copies may start together. The lock lets them do this one at a time.
+        db.execute("SELECT pg_advisory_xact_lock(1)")
+        db.execute(TABLES)

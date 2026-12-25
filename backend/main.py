@@ -15,17 +15,14 @@ import payments
 import purchases
 import stores
 from accounts import find_user, require_user
-from db import create_tables, database
+from db import create_tables, database, reading
 from stores import find_product
-from tracker import run_forever
 
 
 @asynccontextmanager
 async def lifespan(app):
     create_tables()
-    background = asyncio.create_task(run_forever())
     yield
-    background.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -41,13 +38,13 @@ app.include_router(orders.router)
 def get_state(user=Depends(find_user)):
     if not user:
         return {"user": None, "settings": accounts.DEFAULT_SETTINGS, "cart": [], "watchlist": [], "purchases": [], "notifications": [], "spent": 0}
-    with database() as db:
+    with reading() as db:
         watchlist = db.execute(
-            "SELECT products.* FROM products JOIN watchlist ON product_id = products.id WHERE user_id = ? ORDER BY added_at DESC",
+            "SELECT products.* FROM products JOIN watchlist ON product_id = products.id WHERE user_id = %s ORDER BY added_at DESC",
             (user["id"],),
         ).fetchall()
         notifications = db.execute(
-            "SELECT id, text, page, created_at * 1000 AS time FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 20",
+            "SELECT id, text, page, created_at * 1000 AS time FROM notifications WHERE user_id = %s ORDER BY id DESC LIMIT 20",
             (user["id"],),
         ).fetchall()
         cart = purchases.get_cart(db, user)
@@ -59,7 +56,7 @@ def get_state(user=Depends(find_user)):
         "cart": cart,
         "watchlist": [stores.public_product(p) for p in watchlist],
         "purchases": user_purchases,
-        "notifications": [dict(n) for n in notifications],
+        "notifications": notifications,
         "spent": spent / 100,
     }
 
@@ -82,7 +79,7 @@ class Settings(BaseModel):
 @app.put("/api/settings")
 def save_settings(settings: Settings, user=Depends(require_user)):
     with database() as db:
-        db.execute("UPDATE users SET settings = ? WHERE id = ?", (settings.model_dump_json(), user["id"]))
+        db.execute("UPDATE users SET settings = %s WHERE id = %s", (settings.model_dump_json(), user["id"]))
     return {}
 
 
@@ -108,22 +105,26 @@ async def search(
 def watch(product_id: str, user=Depends(require_user)):
     with database() as db:
         find_product(db, product_id)
-        db.execute("INSERT OR IGNORE INTO watchlist VALUES (?, ?, ?)", (user["id"], product_id, time.time()))
+        db.execute("INSERT INTO watchlist VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (user["id"], product_id, time.time()))
     return {}
 
 
 @app.delete("/api/watchlist/{product_id}")
 def stop_watching(product_id: str, user=Depends(require_user)):
     with database() as db:
-        db.execute("DELETE FROM watchlist WHERE user_id = ? AND product_id = ?", (user["id"], product_id))
+        db.execute("DELETE FROM watchlist WHERE user_id = %s AND product_id = %s", (user["id"], product_id))
     return {}
+
+
+def is_watching(user, product_id):
+    with reading() as db:
+        return db.execute("SELECT 1 FROM watchlist WHERE user_id = %s AND product_id = %s", (user["id"], product_id)).fetchone()
 
 
 @app.post("/api/watchlist/{product_id}/check")
 async def check_now(product_id: str, user=Depends(require_user)):
-    with database() as db:
-        if not db.execute("SELECT 1 FROM watchlist WHERE user_id = ? AND product_id = ?", (user["id"], product_id)).fetchone():
-            raise HTTPException(404, "This product is not in your watchlist.")
+    if not await asyncio.to_thread(is_watching, user, product_id):
+        raise HTTPException(404, "This product is not in your watchlist.")
     try:
         await stores.recheck(product_id)
     except HTTPException:

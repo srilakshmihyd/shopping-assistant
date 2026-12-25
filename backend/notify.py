@@ -18,11 +18,11 @@ mailer = ThreadPoolExecutor(max_workers=1)
 
 def notify(db, user_id, kind, text, page):
     """kind is one of the switches in Settings: price, restock, payment, delivery."""
-    user = db.execute("SELECT email, settings FROM users WHERE id = ?", (user_id,)).fetchone()
+    user = db.execute("SELECT email, settings FROM users WHERE id = %s", (user_id,)).fetchone()
     if not json.loads(user["settings"])["notify"].get(kind, True):
         return
     db.execute(
-        "INSERT INTO notifications (user_id, text, page, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO notifications (user_id, text, page, created_at) VALUES (%s, %s, %s, %s)",
         (user_id, text, page, time.time()),
     )
     mailer.submit(send_email, user["email"], text, page)

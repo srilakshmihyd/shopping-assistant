@@ -8,7 +8,7 @@ import httpx
 from fastapi import HTTPException
 
 from config import get_setting
-from db import database
+from db import database, reading
 from notify import notify
 
 SERPAPI_URL = "https://serpapi.com/search"
@@ -90,39 +90,58 @@ async def search_all(names, q, budget):
     if len(failed) == len(names):
         raise HTTPException(502, "The stores did not answer. Please try again.")
 
-    with database() as db:
-        saved = [save_product(db, p) for p in found.values()]
-    return {"products": saved, "failed": failed}
+    saved = await asyncio.to_thread(save_products, list(found.values()))
+    return {"products": [public_product(p) for p in saved], "failed": failed}
 
 
 # Saving. Every new price passes through here, so watchers always hear about changes.
 
 
-def save_product(db, new):
-    old = db.execute("SELECT * FROM products WHERE id = ?", (new["id"],)).fetchone()
+def save_products(products):
+    """Save all products together: a few big questions instead of many small ones."""
     now = time.time()
-    row = {**new, "checked_at": now, "next_check_at": now + float(get_setting("CHECK_HOURS", 24)) * 3600}
-    db.execute(
-        "INSERT INTO products VALUES (:id, :name, :store, :link, :image, :delivery, :price, :in_stock,"
-        " :page_token, :checked_at, :next_check_at)"
-        " ON CONFLICT (id) DO UPDATE SET name = :name, store = :store, link = :link, image = :image,"
-        " delivery = :delivery, price = :price, in_stock = COALESCE(:in_stock, in_stock),"
-        " page_token = COALESCE(:page_token, page_token), checked_at = :checked_at, next_check_at = :next_check_at",
-        row,
-    )
-    if old and old["store"] == new["store"]:
-        watchers = db.execute("SELECT user_id FROM watchlist WHERE product_id = ?", (new["id"],)).fetchall()
-        for (user_id,) in watchers:
-            label = f"{new['name'][:70]} at {new['store']}"
-            if new["price"] < old["price"]:
-                notify(db, user_id, "price", f"Price drop to ${new['price']:,.2f} (was ${old['price']:,.2f}): {label}", "Watchlist")
-            if old["in_stock"] == 0 and new["in_stock"]:
-                notify(db, user_id, "restock", f"Back in stock for ${new['price']:,.2f}: {label}", "Watchlist")
-    return public_product(db.execute("SELECT * FROM products WHERE id = ?", (new["id"],)).fetchone())
+    next_check = now + float(get_setting("CHECK_HOURS", 24)) * 3600
+    # Always the same order, so two searches at once can't block each other.
+    products = sorted(products, key=lambda p: p["id"])
+    ids = [p["id"] for p in products]
+
+    with database() as db:
+        # FOR UPDATE makes other copies wait, so a price drop is noticed only once.
+        rows = db.execute("SELECT * FROM products WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (ids,)).fetchall()
+        before = {row["id"]: row for row in rows}
+        db.cursor().executemany(
+            "INSERT INTO products VALUES (%(id)s, %(name)s, %(store)s, %(link)s, %(image)s, %(delivery)s, %(price)s,"
+            " %(in_stock)s, %(page_token)s, %(checked_at)s, %(next_check_at)s)"
+            " ON CONFLICT (id) DO UPDATE SET name = excluded.name, store = excluded.store, link = excluded.link,"
+            " image = excluded.image, delivery = excluded.delivery, price = excluded.price,"
+            " in_stock = COALESCE(excluded.in_stock, products.in_stock),"
+            " page_token = COALESCE(excluded.page_token, products.page_token),"
+            " checked_at = excluded.checked_at, next_check_at = excluded.next_check_at",
+            [{**p, "checked_at": now, "next_check_at": next_check} for p in products],
+        )
+        for product in products:
+            old = before.get(product["id"])
+            if old and old["store"] == product["store"]:
+                tell_watchers(db, old, product)
+        return db.execute("SELECT * FROM products WHERE id = ANY(%s)", (ids,)).fetchall()
+
+
+def tell_watchers(db, old, new):
+    cheaper = new["price"] < old["price"]
+    restocked = old["in_stock"] == 0 and new["in_stock"]
+    if not cheaper and not restocked:
+        return
+    label = f"{new['name'][:70]} at {new['store']}"
+    for watcher in db.execute("SELECT user_id FROM watchlist WHERE product_id = %s", (new["id"],)).fetchall():
+        if cheaper:
+            text = f"Price drop to ${new['price']:,.2f} (was ${old['price']:,.2f}): {label}"
+            notify(db, watcher["user_id"], "price", text, "Watchlist")
+        if restocked:
+            notify(db, watcher["user_id"], "restock", f"Back in stock for ${new['price']:,.2f}: {label}", "Watchlist")
 
 
 def find_product(db, product_id):
-    product = db.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+    product = db.execute("SELECT * FROM products WHERE id = %s", (product_id,)).fetchone()
     if not product:
         raise HTTPException(404, "Product not found. Search for it again.")
     return product
@@ -154,9 +173,13 @@ def read_stock(text):
     return None
 
 
+def read_product(product_id):
+    with reading() as db:
+        return find_product(db, product_id)
+
+
 async def recheck(product_id):
-    with database() as db:
-        product = dict(db.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone())
+    product = await asyncio.to_thread(read_product, product_id)
 
     if product["store"] == "Amazon" and product_id.startswith("amazon-"):
         data = await ask_serpapi({"engine": "amazon_product", "asin": product_id.removeprefix("amazon-")})
@@ -176,5 +199,4 @@ async def recheck(product_id):
         raise HTTPException(502, "The store gave no price for this product just now.")
     product["price"] = item.get("extracted_price") or product["price"]
     product["in_stock"] = stock
-    with database() as db:
-        save_product(db, product)
+    await asyncio.to_thread(save_products, [product])

@@ -5,14 +5,14 @@ import hmac
 import json
 import re
 import secrets
-import sqlite3
 import time
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field, field_validator
 
 from config import get_setting
-from db import database
+from db import database, reading
 
 SESSION_SECONDS = 30 * 24 * 3600
 DEFAULT_SETTINGS = {
@@ -48,10 +48,10 @@ def find_user(session: str | None = Cookie(default=None)):
     """The signed-in user, or None."""
     if not session:
         return None
-    with database() as db:
+    with reading() as db:
         return db.execute(
             "SELECT users.* FROM users JOIN sessions ON sessions.user_id = users.id"
-            " WHERE token_hash = ? AND expires_at > ?",
+            " WHERE token_hash = %s AND expires_at > %s",
             (hash_token(session), time.time()),
         ).fetchone()
 
@@ -64,8 +64,8 @@ def require_user(user=Depends(find_user)):
 
 def start_session(db, user_id, response):
     token = secrets.token_urlsafe(32)
-    db.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
-    db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (hash_token(token), user_id, time.time() + SESSION_SECONDS))
+    db.execute("DELETE FROM sessions WHERE expires_at < %s", (time.time(),))
+    db.execute("INSERT INTO sessions VALUES (%s, %s, %s)", (hash_token(token), user_id, time.time() + SESSION_SECONDS))
     response.set_cookie(
         "session",
         token,
@@ -92,25 +92,27 @@ def sign_up(form: Login, response: Response):
         raise HTTPException(400, "Enter a valid email address.")
     if len(form.password) < 8:
         raise HTTPException(400, "Use at least 8 characters for the password.")
+    password_hash = hash_password(form.password)  # slow on purpose, so before we take a connection
     try:
         with database() as db:
-            row = db.execute(
-                "INSERT INTO users (email, password_hash, settings) VALUES (?, ?, ?)",
-                (form.email, hash_password(form.password), json.dumps(DEFAULT_SETTINGS)),
-            )
-            start_session(db, row.lastrowid, response)
-    except sqlite3.IntegrityError:
+            user = db.execute(
+                "INSERT INTO users (email, password_hash, settings) VALUES (%s, %s, %s) RETURNING id",
+                (form.email, password_hash, json.dumps(DEFAULT_SETTINGS)),
+            ).fetchone()
+            start_session(db, user["id"], response)
+    except UniqueViolation:
         raise HTTPException(409, "This email already has an account. Sign in instead.")
     return {}
 
 
 @router.post("/login")
 def log_in(form: Login, response: Response):
+    with reading() as db:
+        user = db.execute("SELECT * FROM users WHERE email = %s", (form.email,)).fetchone()
+    # Do the same work for unknown emails, so timing doesn't reveal who has an account.
+    if not password_matches(form.password, user["password_hash"] if user else NO_USER_HASH) or not user:
+        raise HTTPException(400, "The email or password is wrong.")
     with database() as db:
-        user = db.execute("SELECT * FROM users WHERE email = ?", (form.email,)).fetchone()
-        # Do the same work for unknown emails, so timing doesn't reveal who has an account.
-        if not password_matches(form.password, user["password_hash"] if user else NO_USER_HASH) or not user:
-            raise HTTPException(400, "The email or password is wrong.")
         start_session(db, user["id"], response)
     return {}
 
@@ -119,6 +121,6 @@ def log_in(form: Login, response: Response):
 def log_out(response: Response, session: str | None = Cookie(default=None)):
     if session:
         with database() as db:
-            db.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_token(session),))
+            db.execute("DELETE FROM sessions WHERE token_hash = %s", (hash_token(session),))
     response.delete_cookie("session")
     return {}
