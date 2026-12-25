@@ -44,7 +44,7 @@ export default function Shopping({ messages, setMessages, request, setRequest, .
 
   return (
     <div className="page shopping">
-      <h1>What are you shopping for?</h1>
+      <h1>Hi, I'm Sri's shopping assistant!</h1>
 
       <div className="chat" aria-live="polite">
         {messages.map((m, i) => (
