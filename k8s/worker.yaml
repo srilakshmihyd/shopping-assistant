@@ -6,7 +6,6 @@ metadata:
   name: worker
 spec:
   replicas: 1
-  strategy: {type: Recreate}  # stop the old one before starting a new one
   selector:
     matchLabels: {app: worker}
   template:
@@ -15,7 +14,7 @@ spec:
     spec:
       containers:
         - name: worker
-          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:1.0
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
           command: ["python", "worker.py"]
           envFrom:
             - secretRef: {name: shop-secrets}

@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: website
-          image: us-central1-docker.pkg.dev/deplymentagent/shop/website:1.0
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/website:VERSION  # filled in by cloudbuild.yaml on every push
           ports:
             - containerPort: 8080
           # A starting size. We correct it after load testing.

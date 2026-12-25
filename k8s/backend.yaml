@@ -13,7 +13,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:1.0
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
           ports:
             - containerPort: 8000
           # Keys and passwords come from the Secret, never from this file.

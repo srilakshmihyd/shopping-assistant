@@ -1,30 +1,53 @@
-# Google Cloud Build runs this on every push to GitHub.
+# Google Cloud Build runs this on every push to GitHub:
+#   1. build and save the three images   2. update the live site
 # $SHORT_SHA is the commit's short name, so each version gets its own images.
 
 steps:
   # "waitFor: ['-']" means "don't wait for the others": all three build at once.
   - id: backend
     name: gcr.io/cloud-builders/docker
-    args: [build, -t, '${_IMAGES}/backend:$SHORT_SHA', backend]
+    entrypoint: bash
+    args: ['-c', 'docker build -t ${_IMAGES}/backend:$SHORT_SHA backend && docker push ${_IMAGES}/backend:$SHORT_SHA']
     waitFor: ['-']
 
   - id: pretend-store
     name: gcr.io/cloud-builders/docker
-    args: [build, -t, '${_IMAGES}/pretend-store:$SHORT_SHA', pretend_store]
+    entrypoint: bash
+    args: ['-c', 'docker build -t ${_IMAGES}/pretend-store:$SHORT_SHA pretend_store && docker push ${_IMAGES}/pretend-store:$SHORT_SHA']
     waitFor: ['-']
 
   - id: website
     name: gcr.io/cloud-builders/docker
-    args: [build, -t, '${_IMAGES}/website:$SHORT_SHA', frontend]
+    entrypoint: bash
+    args: ['-c', 'docker build -t ${_IMAGES}/website:$SHORT_SHA frontend && docker push ${_IMAGES}/website:$SHORT_SHA']
     waitFor: ['-']
 
-# Saved only if every step above worked.
-images:
-  - '${_IMAGES}/backend:$SHORT_SHA'
-  - '${_IMAGES}/pretend-store:$SHORT_SHA'
-  - '${_IMAGES}/website:$SHORT_SHA'
+  # Runs only if all three images worked. If not, the live site stays as it is.
+  - id: update-live-site
+    name: gcr.io/google.com/cloudsdktool/google-cloud-cli
+    entrypoint: bash
+    waitFor: [backend, pretend-store, website]
+    args:
+      - -c
+      - |
+        set -e
+        found=$$(gcloud container clusters list --filter=name=${_CLUSTER} --format='value(name)')
+        if [ -z "$$found" ]; then
+          echo "The cluster is switched off, so there is no live site to update."
+          exit 0
+        fi
+        gcloud container clusters get-credentials ${_CLUSTER} --region=${_REGION}
+        sed -i "s/:VERSION/:$SHORT_SHA/" k8s/*.yaml
+        kubectl apply -f k8s/
+        for part in website backend worker pretend-store; do
+          kubectl rollout status deployment/$$part --timeout=10m
+        done
+
+timeout: 1800s
 
 substitutions:
+  _REGION: us-central1
+  _CLUSTER: shop
   _IMAGES: us-central1-docker.pkg.dev/${PROJECT_ID}/shop
 
 options:

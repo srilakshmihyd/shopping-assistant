@@ -5,7 +5,6 @@ metadata:
   name: pretend-store
 spec:
   replicas: 1
-  strategy: {type: Recreate}
   selector:
     matchLabels: {app: pretend-store}
   template:
@@ -14,7 +13,7 @@ spec:
     spec:
       containers:
         - name: pretend-store
-          image: us-central1-docker.pkg.dev/deplymentagent/shop/pretend-store:1.0
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/pretend-store:VERSION  # filled in by cloudbuild.yaml on every push
           ports:
             - containerPort: 8001
           envFrom:
