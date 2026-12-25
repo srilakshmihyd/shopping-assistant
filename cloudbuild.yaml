@@ -1,0 +1,32 @@
+# Google Cloud Build runs this on every push to GitHub.
+# $SHORT_SHA is the commit's short name, so each version gets its own images.
+
+steps:
+  # "waitFor: ['-']" means "don't wait for the others": all three build at once.
+  - id: backend
+    name: gcr.io/cloud-builders/docker
+    args: [build, -t, '${_IMAGES}/backend:$SHORT_SHA', backend]
+    waitFor: ['-']
+
+  - id: pretend-store
+    name: gcr.io/cloud-builders/docker
+    args: [build, -t, '${_IMAGES}/pretend-store:$SHORT_SHA', pretend_store]
+    waitFor: ['-']
+
+  - id: website
+    name: gcr.io/cloud-builders/docker
+    args: [build, -t, '${_IMAGES}/website:$SHORT_SHA', frontend]
+    waitFor: ['-']
+
+# Saved only if every step above worked.
+images:
+  - '${_IMAGES}/backend:$SHORT_SHA'
+  - '${_IMAGES}/pretend-store:$SHORT_SHA'
+  - '${_IMAGES}/website:$SHORT_SHA'
+
+substitutions:
+  _IMAGES: us-central1-docker.pkg.dev/${PROJECT_ID}/shop
+
+options:
+  dynamicSubstitutions: true
+  logging: CLOUD_LOGGING_ONLY
