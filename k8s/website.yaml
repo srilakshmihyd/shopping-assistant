@@ -1,0 +1,21 @@
+# The website: sends the pages to the browser.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: website
+spec:
+  replicas: 2  # if one fails, the other keeps working
+  selector:
+    matchLabels: {app: website}
+  template:
+    metadata:
+      labels: {app: website}  # so Kubernetes can find these pods
+    spec:
+      containers:
+        - name: website
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/website:1.0
+          ports:
+            - containerPort: 8080
+          # A starting size. We correct it after load testing.
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
