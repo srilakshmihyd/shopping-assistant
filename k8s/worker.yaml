@@ -1,0 +1,26 @@
+# Background work: price checks, orders and refunds.
+# It uses the same image as the backend, with a different start command.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # stop the old one before starting a new one
+  selector:
+    matchLabels: {app: worker}
+  template:
+    metadata:
+      labels: {app: worker}
+    spec:
+      containers:
+        - name: worker
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:1.0
+          command: ["python", "worker.py"]
+          envFrom:
+            - secretRef: {name: shop-secrets}
+          env:
+            - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
+            - {name: DB_POOL_SIZE, value: "2"}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}

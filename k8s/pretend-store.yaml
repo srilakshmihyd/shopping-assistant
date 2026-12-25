@@ -1,0 +1,36 @@
+# The pretend store: takes orders and sends delivery updates.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pretend-store
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: pretend-store}
+  template:
+    metadata:
+      labels: {app: pretend-store}
+    spec:
+      containers:
+        - name: pretend-store
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/pretend-store:1.0
+          ports:
+            - containerPort: 8001
+          envFrom:
+            - secretRef: {name: store-secrets}
+          env:
+            - {name: WEBHOOK_URL, value: "http://backend:8000/api/webhooks/store"}
+            - {name: DB_POOL_SIZE, value: "2"}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+---
+# A fixed name inside the cluster: http://pretend-store:8001
+apiVersion: v1
+kind: Service
+metadata:
+  name: pretend-store
+spec:
+  selector: {app: pretend-store}
+  ports:
+    - port: 8001
