@@ -1,0 +1,75 @@
+# The public entrance. Google reads this and builds a load balancer with a fixed address.
+kind: Gateway
+apiVersion: gateway.networking.k8s.io/v1
+metadata:
+  name: entrance
+spec:
+  gatewayClassName: gke-l7-global-external-managed  # a load balancer for the whole world
+  listeners:
+    - {name: http, protocol: HTTP, port: 80}
+  addresses:
+    - {type: NamedAddress, value: shop-ip}
+---
+# Where each request goes: /api to the backend, everything else to the website.
+kind: HTTPRoute
+apiVersion: gateway.networking.k8s.io/v1
+metadata:
+  name: routes
+spec:
+  parentRefs:
+    - {kind: Gateway, name: entrance}
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /api}
+      backendRefs:
+        - {name: backend, port: 8000}
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      filters:
+        - type: ExtensionRef
+          extensionRef: {group: networking.gke.io, kind: GCPHTTPFilter, name: website-cdn}
+      backendRefs:
+        - {name: website, port: 8080}
+---
+# CDN for the website only: code, styles and pictures are kept near the visitor.
+# The page itself is always fetched fresh. The backend has no CDN: its answers are private.
+kind: GCPHTTPFilter
+apiVersion: networking.gke.io/v1
+metadata:
+  name: website-cdn
+spec:
+  cachePolicy:
+    cacheMode: CACHE_ALL_STATIC
+---
+# How to pick a backend pod: the one with the fewest open requests.
+kind: GCPTrafficDistributionPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: backend-balancing
+spec:
+  default:
+    localityLbAlgorithm: LEAST_REQUEST
+  targetRefs:
+    - {group: "", kind: Service, name: backend}
+---
+# Wait up to 60 seconds for the backend, because one search can take more than 30.
+kind: GCPBackendPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: backend-timeout
+spec:
+  default:
+    timeoutSec: 60
+  targetRef: {group: "", kind: Service, name: backend}
+---
+# "Are you OK?" Visitors are sent only to backend pods that answer this.
+kind: HealthCheckPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: backend-health
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: {port: 8000, requestPath: /api/state}
+  targetRef: {group: "", kind: Service, name: backend}

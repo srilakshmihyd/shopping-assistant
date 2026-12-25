@@ -19,3 +19,13 @@ spec:
           # A starting size. We correct it after load testing.
           resources:
             requests: {cpu: 250m, memory: 512Mi}
+---
+# A fixed name inside the cluster: http://website:8080
+apiVersion: v1
+kind: Service
+metadata:
+  name: website
+spec:
+  selector: {app: website}
+  ports:
+    - port: 8080
