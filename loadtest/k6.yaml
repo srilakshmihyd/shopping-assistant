@@ -17,6 +17,7 @@ spec:
           args: ["run", "--quiet", "/loadtest/users.js"]
           env:
             - {name: USERS, value: "HOW_MANY"}
+            - {name: SITE, value: "http://ENTRANCE"}  # the load balancer
           resources:
             requests: {cpu: "1", memory: 2Gi}
           volumeMounts:

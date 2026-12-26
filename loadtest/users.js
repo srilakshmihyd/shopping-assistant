@@ -2,7 +2,8 @@
 import http from 'k6/http'
 import { check, sleep } from 'k6'
 
-const SITE = __ENV.SITE || 'http://backend-test:8000'
+const SITE = __ENV.SITE
+const headers = { Host: 'loadtest.internal' } // tells the load balancer: send this to the test pods
 const USERS = Number(__ENV.USERS || 10)
 const HOLD = __ENV.HOLD || '3m'
 
@@ -32,13 +33,13 @@ function pickSearch() {
 const chance = (n) => Math.random() < n
 
 export function setup() {
-  const answer = http.get(`${SITE}/api/state`, { cookies: { session: 'load-1' }, tags: { kind: 'click' } })
+  const answer = http.get(`${SITE}/api/state`, { headers, cookies: { session: 'load-1' }, tags: { kind: 'click' } })
   if (!answer.json('user')) throw new Error('The pretend users are missing. Run: ./loadtest/run.sh start')
 }
 
 export default function () {
   const cookies = { session: `load-${((__VU - 1) % 2000) + 1}` }
-  const click = { cookies, tags: { kind: 'click' } }
+  const click = { headers, cookies, tags: { kind: 'click' } }
   if (__ITER === 0) sleep(Math.random() * 10) // not everyone at the same second
 
   // One round is 10 seconds: the page asks "anything new?" once.
@@ -48,7 +49,7 @@ export default function () {
   // 3 searches in 10 minutes = 3 out of 60 rounds
   if (chance(3 / 60)) {
     const address = `${SITE}/api/search?q=${encodeURIComponent(pickSearch())}&budget=100`
-    const answer = http.get(address, { cookies, tags: { kind: 'search', name: 'search' } })
+    const answer = http.get(address, { headers, cookies, tags: { kind: 'search', name: 'search' } })
     check(answer, { 'search finds products': (r) => r.status === 200 && r.json('products').length > 0 })
   }
   // 10 other clicks in 10 minutes. After a change, the page updates itself again.

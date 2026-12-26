@@ -122,6 +122,9 @@ cluster-delete() {
   gcloud container clusters delete "$CLUSTER" --region="$REGION" --quiet
 }
 
+## flow: draw the machines, the pods, and where the requests went
+flow() { python3 flow.py "$@"; }
+
 # ---------- Runs the command you typed ----------
 
 command=${1:-help}

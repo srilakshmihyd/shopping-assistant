@@ -1,17 +1,24 @@
-# A copy of the backend for load testing. It is not open to the internet.
+# A copy of the backend for load testing, behind the real load balancer.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: backend-test
   labels: {part-of: loadtest}
 spec:
-  replicas: 1  # we want to know what ONE pod can do
+  replicas: 3  # change it for one test with: ./loadtest/run.sh go 100 PODS
   selector:
     matchLabels: {app: backend-test}
   template:
     metadata:
       labels: {app: backend-test, part-of: loadtest}
     spec:
+      # One pod on each machine when possible.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: backend-test}
       containers:
         - name: backend
           image: BACKEND_IMAGE  # run.sh fills in the version that is live now
@@ -42,6 +49,55 @@ spec:
   selector: {app: backend-test}
   ports:
     - port: 8000
+---
+# The load balancer sends requests for the made-up name "loadtest.internal" here.
+# Real visitors never use that name, so the live site is not affected.
+kind: HTTPRoute
+apiVersion: gateway.networking.k8s.io/v1
+metadata:
+  name: loadtest
+  labels: {part-of: loadtest}
+spec:
+  parentRefs:
+    - {kind: Gateway, name: entrance}
+  hostnames: ["loadtest.internal"]
+  rules:
+    - backendRefs:
+        - {name: backend-test, port: 8000}
+---
+# The same rules as the live backend has in k8s/entrance.yaml.
+kind: GCPTrafficDistributionPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: loadtest-balancing
+  labels: {part-of: loadtest}
+spec:
+  default:
+    localityLbAlgorithm: LEAST_REQUEST
+  targetRefs:
+    - {group: "", kind: Service, name: backend-test}
+---
+kind: GCPBackendPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: loadtest-timeout
+  labels: {part-of: loadtest}
+spec:
+  default:
+    timeoutSec: 60
+  targetRef: {group: "", kind: Service, name: backend-test}
+---
+kind: HealthCheckPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: loadtest-health
+  labels: {part-of: loadtest}
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: {port: 8000, requestPath: /api/health}
+  targetRef: {group: "", kind: Service, name: backend-test}
 ---
 # The pretend SerpApi (fake_search.py)
 apiVersion: apps/v1
