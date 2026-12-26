@@ -71,5 +71,5 @@ spec:
   default:
     config:
       type: HTTP
-      httpHealthCheck: {port: 8000, requestPath: /api/state}
+      httpHealthCheck: {port: 8000, requestPath: /api/health}
   targetRef: {group: "", kind: Service, name: backend}

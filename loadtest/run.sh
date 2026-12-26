@@ -1,59 +1,76 @@
 #!/bin/bash
-# Load test through the real load balancer, in Cloud Shell:
-#   ./loadtest/run.sh start         make 3 test pods and the pretend users
-#   ./loadtest/run.sh watch         show live which pods and machines do the work (second tab)
-#   ./loadtest/run.sh go 100        send 100 pretend users for about 4 minutes, then show the report
-#   ./loadtest/run.sh go 100 1      the same with only 1 pod (or any other number)
-#   ./loadtest/run.sh stop          delete the test pods, so they cost nothing
+# Load test of our own site: the same pods, machines, load balancer and database server.
+# In Cloud Shell:
+#   ./loadtest/run.sh start      put the site into test mode, with 2,000 pretend customers
+#   ./loadtest/run.sh watch      show live which pods and machines do the work (second tab)
+#   ./loadtest/run.sh go 100     send 100 pretend customers for about 4 minutes, then show the report
+#   ./loadtest/run.sh stop       back to normal
+#
+# Test mode means: the database "shop_test" instead of "shop", and stand-ins for
+# SerpApi and Stripe. Real data is not touched. Real visitors see the test data until "stop".
 set -euo pipefail
 cd "$(dirname "$0")"
 
 save-files() {
-  kubectl create configmap loadtest-files --from-file=fake_search.py --from-file=users.js \
+  kubectl create configmap loadtest-files --from-file=outside.py --from-file=users.js \
     --dry-run=client -o yaml | kubectl apply -f -
 }
 
 entrance() { kubectl get gateway entrance -o jsonpath='{.status.addresses[0].value}'; }
 
+in-test-mode() { # only the test database knows this customer
+  curl -s -m 10 -H "Cookie: session=load-1" "http://$(entrance)/api/state" | grep -q user1@example.com
+}
+
+wait-for-site() {
+  kubectl rollout status deployment/backend --timeout=10m
+  kubectl rollout status deployment/worker --timeout=10m
+}
+
 case "${1:-}" in
   start)
     save-files
     image=$(kubectl get deployment backend -o jsonpath='{.spec.template.spec.containers[0].image}')
-    sed "s|BACKEND_IMAGE|$image|" test-site.yaml | kubectl apply -f -
-    kubectl rollout status deployment/fake-search --timeout=10m
-    kubectl rollout status deployment/backend-test --timeout=10m
-    kubectl exec -i deployment/backend-test -- python - < seed.py
-    address=$(entrance)
-    echo "Waiting for the load balancer to know the test pods. This can take 5 to 10 minutes..."
-    good=0
-    until [ $good -ge 5 ]; do # five good answers in a row
-      if curl -sf -m 5 -o /dev/null -H "Host: loadtest.internal" "http://$address/api/health"; then good=$((good + 1)); else good=0; fi
-      sleep 3
-    done
-    echo "Ready. Open a second tab for: ./loadtest/run.sh watch"
-    echo "Then here: ./loadtest/run.sh go 100"
+    sed "s|BACKEND_IMAGE|$image|" outside.yaml | kubectl apply -f -
+    kubectl rollout status deployment/outside --timeout=10m
+    kubectl set env deployment/backend deployment/worker DB_NAME=shop_test \
+      SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend \
+      STRIPE_URL=http://outside:8002/v1 STRIPE_SECRET_KEY=sk_test_pretend
+    wait-for-site
+    if ! kubectl exec deployment/backend -- python -c \
+      "import payments, stores; assert 'outside' in payments.STRIPE_URL and 'outside' in stores.SERPAPI_URL"; then
+      echo "The live version is too old for this test. Wait until the build is green, then try again."
+      exec ./run.sh stop
+    fi
+    kubectl exec -i deployment/backend -- python - < seed.py
+    until in-test-mode; do echo "Waiting for the site..."; sleep 5; done
+    echo "Ready: your site is in TEST MODE."
+    echo "Second tab: ./loadtest/run.sh watch     Then here: ./loadtest/run.sh go 100"
+    echo "When you are finished: ./loadtest/run.sh stop"
     ;;
-  watch) exec python3 watch.py "${2:-backend-test}" ;;
+  watch) exec python3 watch.py "${2:-backend}" ;;
   go)
     users=${2:-10}
-    pods=${3:-3}
+    in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
     save-files
-    kubectl scale deployment backend-test --replicas="$pods"
-    kubectl rollout status deployment/backend-test --timeout=10m
     kubectl delete job k6 --ignore-not-found
     sed -e "s|HOW_MANY|$users|" -e "s|ENTRANCE|$(entrance)|" k6.yaml | kubectl apply -f -
-    echo "Sending $users pretend users to $pods pods. The report comes in about 5 minutes."
+    echo "Sending $users pretend customers. The report comes in about 5 minutes."
     # Kubernetes needs a moment to create the pod.
     until kubectl get pods -l job-name=k6 -o name 2>/dev/null | grep -q pod; do sleep 2; done
     kubectl wait --for=condition=ready pod -l job-name=k6 --timeout=10m
     # Measure while everyone is there.
-    (sleep 200; echo "--- CPU and memory while busy"; kubectl top pods -l part-of=loadtest) &
+    (sleep 200; echo "--- CPU and memory while busy"; kubectl top pods) &
     kubectl logs -f job/k6
     ;;
   stop)
-    kubectl delete httproute,gcptrafficdistributionpolicy,gcpbackendpolicy,healthcheckpolicy -l part-of=loadtest
+    # A minus at the end removes a setting, so the pods use the real ones again.
+    kubectl set env deployment/backend deployment/worker DB_NAME- SERPAPI_URL- SERPAPI_KEY- STRIPE_URL- STRIPE_SECRET_KEY-
+    wait-for-site
     kubectl delete deployment,service,job -l part-of=loadtest
     kubectl delete configmap loadtest-files --ignore-not-found
+    if in-test-mode; then echo "STILL IN TEST MODE. Run stop again."; exit 1; fi
+    echo "Your site is back to normal."
     ;;
   *) sed -n '2,7p' run.sh ;;
 esac

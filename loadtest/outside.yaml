@@ -1,0 +1,40 @@
+# Stand-ins for SerpApi and Stripe (outside.py), used only during a load test.
+# run.sh fills in BACKEND_IMAGE with the version that is live now.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: outside
+  labels: {part-of: loadtest}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: outside}
+  template:
+    metadata:
+      labels: {app: outside, part-of: loadtest}
+    spec:
+      containers:
+        - name: outside
+          image: BACKEND_IMAGE
+          command: ["uvicorn", "outside:app", "--app-dir", "/loadtest", "--host", "0.0.0.0", "--port", "8002", "--no-access-log"]
+          ports:
+            - containerPort: 8002
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+          readinessProbe:
+            tcpSocket: {port: 8002}
+          volumeMounts:
+            - {name: files, mountPath: /loadtest}
+      volumes:
+        - name: files
+          configMap: {name: loadtest-files}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: outside
+  labels: {part-of: loadtest}
+spec:
+  selector: {app: outside}
+  ports:
+    - port: 8002

@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from config import get_setting
 from db import database
 
-STRIPE_URL = "https://api.stripe.com/v1"
+# The load test points this at a stand-in, because Stripe does not allow load tests.
+STRIPE_URL = get_setting("STRIPE_URL", "https://api.stripe.com/v1")
 
 
 class CardDeclined(Exception):

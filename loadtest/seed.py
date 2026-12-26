@@ -15,7 +15,8 @@ if get_setting("DB_NAME") != "shop_test":
 
 create_tables()
 now = time.time()
-settings = json.dumps(DEFAULT_SETTINGS)
+# No spending limits, so the pretend customers can keep buying.
+settings = json.dumps({**DEFAULT_SETTINGS, "monthlyBudget": 1_000_000, "maxPerPurchase": 1_000_000})
 with database() as db:
     db.execute(
         "TRUNCATE users, sessions, products, watchlist, cart, purchases, purchase_items,"
@@ -27,7 +28,7 @@ with database() as db:
         [(f"load-{p}", f"Pretend product {p}", 10 + p, now, now + 1e9) for p in range(PRODUCTS)],
     )
     many(
-        "INSERT INTO users (email, password_hash, settings) VALUES (%s, 'none', %s)",
+        "INSERT INTO users (email, password_hash, settings, stripe_customer) VALUES (%s, 'none', %s, 'cus_pretend')",
         [(f"user{u}@example.com", settings) for u in range(1, USERS + 1)],
     )
     everyone = range(1, USERS + 1)

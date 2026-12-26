@@ -81,7 +81,4 @@ print(f"\nREQUESTS in the last {MINUTES} minutes\n")
 print("Visitors → LOAD BALANCER")
 draw("├─ /api  → backend", "backend", True)
 draw("└─ /     → website (the CDN answers many of these itself)", "website", False)
-if any(p["metadata"]["labels"].get("app") == "backend-test" for p in pods):
-    print("\nLoad test (k6) → directly, without the load balancer")
-    draw("└─ backend-test", "backend-test", True)
 print()
