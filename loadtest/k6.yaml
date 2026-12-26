@@ -1,4 +1,4 @@
-# Runs the pretend users once (users.js), then prints a report.
+# The pretend customers: k6 clicks (users.js), and their open pages listen (listeners.py).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -20,6 +20,16 @@ spec:
             - {name: SITE, value: "http://ENTRANCE"}  # the load balancer
           resources:
             requests: {cpu: "1", memory: 2Gi}
+          volumeMounts:
+            - {name: files, mountPath: /loadtest}
+        - name: listeners
+          image: BACKEND_IMAGE
+          command: ["python", "/loadtest/listeners.py"]
+          env:
+            - {name: USERS, value: "HOW_MANY"}
+            - {name: SITE, value: "http://ENTRANCE"}
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
           volumeMounts:
             - {name: files, mountPath: /loadtest}
       volumes:

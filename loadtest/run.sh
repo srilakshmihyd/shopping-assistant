@@ -12,9 +12,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 save-files() {
-  kubectl create configmap loadtest-files --from-file=outside.py --from-file=users.js \
+  kubectl create configmap loadtest-files --from-file=outside.py --from-file=users.js --from-file=listeners.py \
     --dry-run=client -o yaml | kubectl apply -f -
 }
+
+live-image() { kubectl get deployment backend -o jsonpath='{.spec.template.spec.containers[0].image}'; }
 
 entrance() { kubectl get gateway entrance -o jsonpath='{.status.addresses[0].value}'; }
 
@@ -30,8 +32,7 @@ wait-for-site() {
 case "${1:-}" in
   start)
     save-files
-    image=$(kubectl get deployment backend -o jsonpath='{.spec.template.spec.containers[0].image}')
-    sed "s|BACKEND_IMAGE|$image|" outside.yaml | kubectl apply -f -
+    sed "s|BACKEND_IMAGE|$(live-image)|" outside.yaml | kubectl apply -f -
     kubectl rollout status deployment/outside --timeout=10m
     kubectl set env deployment/backend deployment/worker DB_NAME=shop_test \
       SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend \
@@ -54,14 +55,15 @@ case "${1:-}" in
     in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
     save-files
     kubectl delete job k6 --ignore-not-found
-    sed -e "s|HOW_MANY|$users|" -e "s|ENTRANCE|$(entrance)|" k6.yaml | kubectl apply -f -
+    sed -e "s|HOW_MANY|$users|" -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" k6.yaml | kubectl apply -f -
     echo "Sending $users pretend customers. The report comes in about 5 minutes."
     # Kubernetes needs a moment to create the pod.
     until kubectl get pods -l job-name=k6 -o name 2>/dev/null | grep -q pod; do sleep 2; done
     kubectl wait --for=condition=ready pod -l job-name=k6 --timeout=10m
     # Measure while everyone is there.
     (sleep 200; echo "--- CPU and memory while busy"; kubectl top pods) &
-    kubectl logs -f job/k6
+    kubectl logs -f job/k6 -c k6
+    kubectl logs -f job/k6 -c listeners
     ;;
   stop)
     # A minus at the end removes a setting, so the pods use the real ones again.

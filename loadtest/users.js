@@ -70,9 +70,11 @@ function buy() {
 }
 
 export default function () {
-  if (__ITER === 0) sleep(Math.random() * 10) // not everyone at the same second
+  if (__ITER === 0) {
+    sleep(Math.random() * 10) // not everyone at the same second
+    page() // the page is opened. From now on it only listens for news: see listeners.py
+  }
   const started = Date.now()
-  page() // every 10 seconds the website asks: "anything new for me?"
 
   if (chance(1 / 60)) buy()
   else if (chance(2 / 60)) search()
