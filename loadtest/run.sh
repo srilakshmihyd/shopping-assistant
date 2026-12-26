@@ -27,6 +27,8 @@ case "${1:-}" in
     kubectl delete job k6 --ignore-not-found
     sed "s|HOW_MANY|$users|" k6.yaml | kubectl apply -f -
     echo "Sending $users pretend users. The report comes in about 5 minutes."
+    # Kubernetes needs a moment to create the pod.
+    until kubectl get pods -l job-name=k6 -o name | grep -q pod; do sleep 2; done
     kubectl wait --for=condition=ready pod -l job-name=k6 --timeout=10m
     # Measure while everyone is there.
     (sleep 200; echo "--- CPU and memory while busy"; kubectl top pods -l part-of=loadtest) &
