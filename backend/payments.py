@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from config import get_setting
 from db import database
+from web import web_client
 
 # The load test points this at a stand-in, because Stripe does not allow load tests.
 STRIPE_URL = get_setting("STRIPE_URL", "https://api.stripe.com/v1")
@@ -32,7 +33,7 @@ async def ask_stripe(method, path, data=None, params=None, idempotency_key=None)
         # Stripe charges only once for the same key, even if we ask twice.
         headers["Idempotency-Key"] = idempotency_key
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with web_client(timeout=30) as client:
             response = await client.request(
                 method, STRIPE_URL + path, data=data, params=params, headers=headers, auth=(key, "")
             )

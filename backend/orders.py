@@ -19,6 +19,7 @@ from config import get_setting
 from db import database, reading
 from notify import notify
 from purchases import get_items, purchase_name
+from web import web_client
 
 router = APIRouter(prefix="/api")
 
@@ -56,7 +57,7 @@ async def place_order(purchase, items):
         "items": [{"name": i["name"], "quantity": i["quantity"]} for i in items],
         "scenario": purchase["scenario"],
     }
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with web_client(timeout=10) as client:
         response = await client.post(
             get_setting("PRETEND_STORE_URL", "http://127.0.0.1:8001") + "/orders",
             json=order,

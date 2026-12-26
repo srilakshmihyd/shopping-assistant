@@ -7,7 +7,7 @@ import re
 import secrets
 import time
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field, field_validator
 
@@ -87,11 +87,12 @@ class Login(BaseModel):
 
 
 @router.post("/signup")
-def sign_up(form: Login, response: Response):
+def sign_up(form: Login, request: Request, response: Response):
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", form.email):
         raise HTTPException(400, "Enter a valid email address.")
     if len(form.password) < 8:
         raise HTTPException(400, "Use at least 8 characters for the password.")
+    limits.limit_sign_up(limits.visitor_address(request))
     password_hash = hash_password(form.password)  # slow on purpose, so before we take a connection
     try:
         with database() as db:
@@ -106,7 +107,8 @@ def sign_up(form: Login, response: Response):
 
 
 @router.post("/login")
-def log_in(form: Login, response: Response):
+def log_in(form: Login, request: Request, response: Response):
+    limits.limit_sign_in(limits.visitor_address(request), form.email)
     with reading() as db:
         user = db.execute("SELECT * FROM users WHERE email = %s", (form.email,)).fetchone()
     # Do the same work for unknown emails, so timing doesn't reveal who has an account.
@@ -124,3 +126,6 @@ def log_out(response: Response, session: str | None = Cookie(default=None)):
             db.execute("DELETE FROM sessions WHERE token_hash = %s", (hash_token(session),))
     response.delete_cookie("session")
     return {}
+
+
+import limits  # noqa: E402  (at the end, because limits.py needs find_user from this file)

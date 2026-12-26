@@ -35,7 +35,7 @@ case "${1:-}" in
     sed "s|BACKEND_IMAGE|$(live-image)|" outside.yaml | kubectl apply -f -
     kubectl rollout status deployment/outside --timeout=10m
     kubectl set env deployment/backend deployment/worker DB_NAME=shop_test \
-      SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend \
+      SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend SERPAPI_PER_DAY=1000000 \
       STRIPE_URL=http://outside:8002/v1 STRIPE_SECRET_KEY=sk_test_pretend
     wait-for-site
     if ! kubectl exec deployment/backend -- python -c \
@@ -67,7 +67,7 @@ case "${1:-}" in
     ;;
   stop)
     # A minus at the end removes a setting, so the pods use the real ones again.
-    kubectl set env deployment/backend deployment/worker DB_NAME- SERPAPI_URL- SERPAPI_KEY- STRIPE_URL- STRIPE_SECRET_KEY-
+    kubectl set env deployment/backend deployment/worker DB_NAME- SERPAPI_URL- SERPAPI_KEY- SERPAPI_PER_DAY- STRIPE_URL- STRIPE_SECRET_KEY-
     wait-for-site
     kubectl delete deployment,service,job -l part-of=loadtest
     kubectl delete configmap loadtest-files --ignore-not-found

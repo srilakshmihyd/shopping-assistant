@@ -18,6 +18,7 @@ import stores
 import telemetry
 from accounts import find_user, require_user
 from db import create_tables, database, reading
+from limits import limit_searches
 from stores import find_product
 
 
@@ -98,7 +99,7 @@ def save_settings(settings: Settings, user=Depends(require_user)):
 # Searching
 
 
-@app.get("/api/search")
+@app.get("/api/search", dependencies=[Depends(limit_searches)])
 async def search(
     q: str = Query(min_length=1, max_length=100),
     budget: int = Query(gt=0),

@@ -4,25 +4,28 @@ import asyncio
 import re
 import time
 
-import httpx
 from fastapi import HTTPException
 
 import cache
+import limits
 from config import get_setting
 from db import database, reading
 from notify import notify
+from web import web_client
 
 # The load test points this at a pretend search service instead.
 SERPAPI_URL = get_setting("SERPAPI_URL", "https://serpapi.com/search")
 RESULTS_PER_SOURCE = 8
-REMEMBER_SECONDS = 3600  # reuse the answer to the same search for an hour
+REMEMBER_SECONDS = 24 * 3600  # reuse the answer to the same search for a day, to save SerpApi calls
 
 
 async def ask_serpapi(params):
     key = get_setting("SERPAPI_KEY")
     if not key:
         raise HTTPException(503, "Live search needs a free SerpApi key. Add it to backend/.env.")
-    async with httpx.AsyncClient(timeout=30) as client:
+    if not await asyncio.to_thread(limits.allow_serpapi_call):
+        raise HTTPException(503, "Our searches for today are used up. Popular searches may still work.")
+    async with web_client(timeout=30) as client:
         response = await client.get(SERPAPI_URL, params={**params, "api_key": key})
     if response.status_code == 401:
         raise HTTPException(503, "The SerpApi key was not accepted. Check it in backend/.env.")
