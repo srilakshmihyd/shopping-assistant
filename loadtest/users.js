@@ -56,14 +56,15 @@ function addToCart(product) {
 }
 
 function buy() {
+  // If a step failed, the check has counted it, and this customer gives up.
   const product = search()
   if (!product) return
   think()
   addToCart(product)
   think()
   send('POST', '/cart/checkout', 'checkout')
-  const waiting = page().json('purchases').find((p) => p.status === 'waiting')
-  const card = send('GET', '/cards', 'cards').json('cards')[0]
+  const waiting = (page().json('purchases') || []).find((p) => p.status === 'waiting')
+  const card = (send('GET', '/cards', 'cards').json('cards') || [])[0]
   think()
   if (waiting && card) send('POST', `/purchases/${waiting.id}/pay`, 'pay', { card_id: card.id })
   page()

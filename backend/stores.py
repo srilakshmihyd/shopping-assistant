@@ -7,6 +7,7 @@ import time
 import httpx
 from fastapi import HTTPException
 
+import cache
 from config import get_setting
 from db import database, reading
 from notify import notify
@@ -14,6 +15,7 @@ from notify import notify
 # The load test points this at a pretend search service instead.
 SERPAPI_URL = get_setting("SERPAPI_URL", "https://serpapi.com/search")
 RESULTS_PER_SOURCE = 8
+REMEMBER_SECONDS = 3600  # reuse the answer to the same search for an hour
 
 
 async def ask_serpapi(params):
@@ -74,7 +76,7 @@ SOURCES = {"Amazon": search_amazon, "Google Shopping": search_google}
 
 async def search_all(names, q, budget):
     # Ask every source at the same time. One failing must not hide the others.
-    answers = await asyncio.gather(*(SOURCES[n](q, budget) for n in names), return_exceptions=True)
+    answers = await asyncio.gather(*(search_once(n, q, budget) for n in names), return_exceptions=True)
 
     found, failed = {}, []
     for name, answer in zip(names, answers):
@@ -85,14 +87,50 @@ async def search_all(names, q, budget):
             print(f"{name} search failed: {type(answer).__name__}")
             failed.append(name)
             continue
-        # Skip items we can't compare or link to.
-        good = [p for p in answer if p["name"] and p["price"] and (p["link"] or "").startswith("https://")]
-        found.update({p["id"]: {**p, "in_stock": None} for p in good[:RESULTS_PER_SOURCE]})
+        found.update({row["id"]: public_product(row) for row in answer})
     if len(failed) == len(names):
         raise HTTPException(502, "The stores did not answer. Please try again.")
+    return {"products": list(found.values()), "failed": failed}
 
-    saved = await asyncio.to_thread(save_products, list(found.values()))
-    return {"products": [public_product(p) for p in saved], "failed": failed}
+
+running = {}  # searches that this pod is doing right now
+
+
+async def search_once(source, q, budget):
+    """If several customers search for the same thing at the same moment, ask only once."""
+    words = " ".join(q.lower().split())  # "Yoga  Mat" and "yoga mat" are the same search
+    # Amazon's answer does not depend on the budget, so it can be reused for any budget.
+    price = "any" if source == "Amazon" else budget
+    name = f"search:{get_setting('DB_NAME', 'shop')}:{source}:{price}:{words}"
+    if name not in running:
+        running[name] = asyncio.create_task(search_source(name, source, q, budget))
+        running[name].add_done_callback(lambda _: running.pop(name))
+    return await asyncio.shield(running[name])
+
+
+async def search_source(name, source, q, budget):
+    # Redis remembers only which products were found. The products themselves come
+    # from the database, so everyone always sees the newest price we know.
+    ids = await cache.recall(name)
+    if ids:
+        rows = await asyncio.to_thread(read_products, ids)
+        if len(rows) == len(ids):
+            return rows
+
+    products = await SOURCES[source](q, budget)
+    # Skip items we can't compare or link to.
+    good = [p for p in products if p["name"] and p["price"] and (p["link"] or "").startswith("https://")]
+    unique = {p["id"]: {**p, "in_stock": None} for p in good[:RESULTS_PER_SOURCE]}
+    if not unique:
+        return []  # not remembered, so the next customer tries again
+    rows = await asyncio.to_thread(save_products, list(unique.values()))
+    await cache.remember(name, list(unique), REMEMBER_SECONDS)
+    return rows
+
+
+def read_products(ids):
+    with reading() as db:
+        return db.execute("SELECT * FROM products WHERE id = ANY(%s)", (ids,)).fetchall()
 
 
 # Saving. Every new price passes through here, so watchers always hear about changes.
