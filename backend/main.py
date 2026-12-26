@@ -14,6 +14,7 @@ import orders
 import payments
 import purchases
 import stores
+import telemetry
 from accounts import find_user, require_user
 from db import create_tables, database, reading
 from stores import find_product
@@ -29,6 +30,13 @@ app = FastAPI(lifespan=lifespan)
 app.include_router(accounts.router)
 app.include_router(purchases.router)
 app.include_router(orders.router)
+telemetry.start(app)
+
+
+@app.get("/api/health")
+def health():
+    """Google asks this every few seconds to know that we are running."""
+    return {}
 
 
 # Everything the website shows for a user

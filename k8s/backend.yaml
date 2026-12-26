@@ -23,11 +23,13 @@ spec:
             - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
             # The database allows 25 connections in total, so each pod uses at most 2.
             - {name: DB_POOL_SIZE, value: "2"}
+            # Send timings to Cloud Trace in this project (see backend/telemetry.py).
+            - {name: TRACE_PROJECT, value: "deplymentagent"}
           resources:
             requests: {cpu: 250m, memory: 512Mi}
           # Visitors are sent to this pod only when it answers here.
           readinessProbe:
-            httpGet: {path: /api/state, port: 8000}
+            httpGet: {path: /api/health, port: 8000}
             periodSeconds: 10
 ---
 # A fixed name inside the cluster: http://backend:8000
