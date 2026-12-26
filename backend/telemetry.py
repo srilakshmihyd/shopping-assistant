@@ -27,7 +27,7 @@ def measure(app, exporter):
     trace.set_tracer_provider(provider)
 
     # Three stopwatches: our own addresses, other services, and the database.
-    FastAPIInstrumentor.instrument_app(app, excluded_urls="api/health", exclude_spans=["receive", "send"])
+    FastAPIInstrumentor.instrument_app(app, excluded_urls="api/health,api/events", exclude_spans=["receive", "send"])
     HTTPXClientInstrumentor().instrument(async_request_hook=hide_secrets)
     PsycopgInstrumentor().instrument()
 

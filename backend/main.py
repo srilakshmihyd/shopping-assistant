@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import accounts
+import events
 import orders
 import payments
 import purchases
@@ -23,13 +24,16 @@ from stores import find_product
 @asynccontextmanager
 async def lifespan(app):
     create_tables()
+    listening = asyncio.create_task(events.listen_forever())
     yield
+    listening.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(accounts.router)
 app.include_router(purchases.router)
 app.include_router(orders.router)
+app.include_router(events.router)
 telemetry.start(app)
 
 

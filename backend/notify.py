@@ -18,6 +18,7 @@ mailer = ThreadPoolExecutor(max_workers=1)
 
 def notify(db, user_id, kind, text, page):
     """kind is one of the switches in Settings: price, restock, payment, delivery."""
+    db.news_for.add(user_id)  # even if the message is switched off, something changed
     user = db.execute("SELECT email, settings FROM users WHERE id = %s", (user_id,)).fetchone()
     if not json.loads(user["settings"])["notify"].get(kind, True):
         return

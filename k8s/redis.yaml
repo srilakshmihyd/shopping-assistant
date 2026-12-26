@@ -1,0 +1,35 @@
+# Redis: passes news between the pods (see backend/events.py).
+# It only holds things we can lose. The truth is in PostgreSQL.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: redis}
+  template:
+    metadata:
+      labels: {app: redis}
+    spec:
+      containers:
+        - name: redis
+          image: redis:8-alpine
+          # Keep nothing on disk. When memory is full, forget what was used longest ago.
+          args: ["--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru"]
+          ports:
+            - containerPort: 6379
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+          readinessProbe:
+            tcpSocket: {port: 6379}
+---
+# A fixed name inside the cluster: redis:6379. Not open to the internet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  selector: {app: redis}
+  ports:
+    - port: 6379

@@ -18,5 +18,6 @@ ENV PYTHONUNBUFFERED=1
 
 # 0.0.0.0 means "accept visitors from outside this container".
 # The worker uses this same image, but starts with: python worker.py
+# Open pages keep their connection for a long time, so when stopping, wait only 5 seconds.
 EXPOSE 8000
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

@@ -71,6 +71,7 @@ async def place_order(purchase, items):
             "UPDATE purchases SET delivery_status = COALESCE(delivery_status, 'placed'), tracking_number = %s WHERE id = %s",
             (response.json()["tracking_number"], purchase["id"]),
         )
+        db.news_for.add(purchase["user_id"])
 
 
 # 2. Hearing back from the store

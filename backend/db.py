@@ -6,6 +6,7 @@ from functools import cache
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+import news
 from config import get_setting
 
 TABLES = """
@@ -120,8 +121,12 @@ def get_pool():
 @contextmanager
 def database():
     """For changes. Saves everything if all went well, or nothing if something failed."""
-    with get_pool().connection() as db, db.transaction():
-        yield db
+    with get_pool().connection() as db:
+        db.news_for = set()  # users whose open pages should look again
+        with db.transaction():
+            yield db
+        users = db.news_for
+    news.tell(users)  # only now, because now it is really saved
 
 
 @contextmanager

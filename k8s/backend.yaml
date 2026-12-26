@@ -37,6 +37,7 @@ spec:
           envFrom:
             - secretRef: {name: shop-secrets}
           env:
+            - {name: REDIS_URL, value: "redis://redis:6379"}
             - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
             # The database allows 25 connections in total, so each pod uses at most 2.
             - {name: DB_POOL_SIZE, value: "2"}

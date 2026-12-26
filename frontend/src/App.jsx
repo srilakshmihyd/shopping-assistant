@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from './api.js'
+import { api, listenForNews } from './api.js'
 import Shopping from './pages/Shopping.jsx'
 import Watchlist from './pages/Watchlist.jsx'
 import Purchases from './pages/Purchases.jsx'
@@ -45,13 +45,17 @@ export default function App() {
     setData(fresh)
   }
 
-  // Ask again every 10 seconds, so background changes appear by themselves.
+  const load = () => refresh().catch((error) => setNotice({ text: error.message }))
+
   useEffect(() => {
-    const load = () => refresh().catch((error) => setNotice({ text: error.message }))
     load()
-    const timer = setInterval(load, 10_000)
-    return () => clearInterval(timer)
   }, [])
+
+  // Signed in: keep one connection open, and look again only when the server has news.
+  const signedIn = Boolean(data?.user)
+  useEffect(() => {
+    if (signedIn) return listenForNews(load)
+  }, [signedIn])
 
   useEffect(() => {
     const onChange = () => {
