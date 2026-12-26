@@ -1,0 +1,26 @@
+# Runs the pretend users once (users.js), then prints a report.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6
+  labels: {part-of: loadtest}
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {part-of: loadtest}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:2.4.0
+          args: ["run", "--quiet", "/loadtest/users.js"]
+          env:
+            - {name: USERS, value: "HOW_MANY"}
+          resources:
+            requests: {cpu: "1", memory: 2Gi}
+          volumeMounts:
+            - {name: files, mountPath: /loadtest}
+      volumes:
+        - name: files
+          configMap: {name: loadtest-files}

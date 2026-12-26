@@ -11,7 +11,8 @@ from config import get_setting
 from db import database, reading
 from notify import notify
 
-SERPAPI_URL = "https://serpapi.com/search"
+# The load test points this at a pretend search service instead.
+SERPAPI_URL = get_setting("SERPAPI_URL", "https://serpapi.com/search")
 RESULTS_PER_SOURCE = 8
 
 

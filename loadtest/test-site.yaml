@@ -1,0 +1,84 @@
+# A copy of the backend for load testing. It is not open to the internet.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-test
+  labels: {part-of: loadtest}
+spec:
+  replicas: 1  # we want to know what ONE pod can do
+  selector:
+    matchLabels: {app: backend-test}
+  template:
+    metadata:
+      labels: {app: backend-test, part-of: loadtest}
+    spec:
+      containers:
+        - name: backend
+          image: BACKEND_IMAGE  # run.sh fills in the version that is live now
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - secretRef: {name: shop-secrets}
+          env:
+            # These win over the Secret: test database, pretend search, no payments.
+            - {name: DB_NAME, value: "shop_test"}
+            - {name: SERPAPI_URL, value: "http://fake-search:8002/search"}
+            - {name: SERPAPI_KEY, value: "pretend"}
+            - {name: STRIPE_SECRET_KEY, value: ""}
+            # The same as the live backend, so the result is honest.
+            - {name: DB_POOL_SIZE, value: "2"}
+            - {name: TRACE_PROJECT, value: "deplymentagent"}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8000}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-test
+  labels: {part-of: loadtest}
+spec:
+  selector: {app: backend-test}
+  ports:
+    - port: 8000
+---
+# The pretend SerpApi (fake_search.py)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-search
+  labels: {part-of: loadtest}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fake-search}
+  template:
+    metadata:
+      labels: {app: fake-search, part-of: loadtest}
+    spec:
+      containers:
+        - name: fake-search
+          image: BACKEND_IMAGE
+          command: ["uvicorn", "fake_search:app", "--app-dir", "/loadtest", "--host", "0.0.0.0", "--port", "8002", "--no-access-log"]
+          ports:
+            - containerPort: 8002
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+          readinessProbe:
+            tcpSocket: {port: 8002}
+          volumeMounts:
+            - {name: files, mountPath: /loadtest}
+      volumes:
+        - name: files
+          configMap: {name: loadtest-files}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-search
+  labels: {part-of: loadtest}
+spec:
+  selector: {app: fake-search}
+  ports:
+    - port: 8002
