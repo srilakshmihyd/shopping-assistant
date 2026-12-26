@@ -11,6 +11,23 @@ spec:
     metadata:
       labels: {app: backend}
     spec:
+      # If one machine or zone fails, the other copy keeps working.
+      topologySpreadConstraints:
+        # Must: the copies are on at least 2 different machines.
+        - topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          maxSkew: 1
+          minDomains: 2
+          labelSelector:
+            matchLabels: {app: backend}
+          matchLabelKeys: [pod-template-hash]  # count only pods of the same version
+        # When possible: also in different zones.
+        - topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          maxSkew: 1
+          labelSelector:
+            matchLabels: {app: backend}
+          matchLabelKeys: [pod-template-hash]
       containers:
         - name: backend
           image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
