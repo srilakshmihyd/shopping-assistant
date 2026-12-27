@@ -15,11 +15,11 @@ spec:
     spec:
       # If one machine or zone fails, the other copy keeps working.
       topologySpreadConstraints:
-        # Must: the copies are on at least 2 different machines.
+        # When possible: on different machines. Not "must", because then new pods
+        # had to wait although other machines still had room.
         - topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
           maxSkew: 1
-          minDomains: 2
           labelSelector:
             matchLabels: {app: backend}
           matchLabelKeys: [pod-template-hash]  # count only pods of the same version
