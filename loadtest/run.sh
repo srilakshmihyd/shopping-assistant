@@ -4,6 +4,7 @@
 #   ./loadtest/run.sh start      put the site into test mode, with 2,000 pretend customers
 #   ./loadtest/run.sh watch      show live which pods and machines do the work (second tab)
 #   ./loadtest/run.sh go 100     send 100 pretend customers for about 4 minutes, then show the report
+#   ./loadtest/run.sh slow-store 5   the pretend store needs 5 seconds for each order (0 = normal)
 #   ./loadtest/run.sh stop       back to normal
 #
 # Test mode means: the database "shop_test" instead of "shop", and stand-ins for
@@ -22,6 +23,11 @@ entrance() { kubectl get gateway entrance -o jsonpath='{.status.addresses[0].val
 
 in-test-mode() { # only the test database knows this customer
   curl -s -m 10 -H "Cookie: session=load-1" "http://$(entrance)/api/state" | grep -q user1@example.com
+}
+
+forget-searches() { # only those of the test database, so every test starts with the same work
+  kubectl exec deployment/redis -- redis-cli EVAL \
+    "local names = redis.call('KEYS', 'search:shop_test:*') for _, name in ipairs(names) do redis.call('DEL', name) end return #names" 0
 }
 
 wait-for-site() {
@@ -53,6 +59,8 @@ case "${1:-}" in
   go)
     users=${2:-10}
     in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
+    echo "Forgetting the searches of earlier tests:"
+    forget-searches
     save-files
     kubectl delete job k6 --ignore-not-found
     sed -e "s|HOW_MANY|$users|" -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" k6.yaml | kubectl apply -f -
@@ -65,7 +73,14 @@ case "${1:-}" in
     kubectl logs -f job/k6 -c k6
     kubectl logs -f job/k6 -c listeners
     ;;
+  slow-store)
+    in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
+    kubectl set env deployment/pretend-store SLOW_SECONDS="${2:-5}"
+    kubectl rollout status deployment/pretend-store --timeout=10m
+    echo "The pretend store now needs ${2:-5} more seconds for each order."
+    ;;
   stop)
+    kubectl set env deployment/pretend-store SLOW_SECONDS-
     # A minus at the end removes a setting, so the pods use the real ones again.
     kubectl set env deployment/backend deployment/worker DB_NAME- SERPAPI_URL- SERPAPI_KEY- SERPAPI_PER_DAY- STRIPE_URL- STRIPE_SECRET_KEY-
     wait-for-site
@@ -74,5 +89,5 @@ case "${1:-}" in
     if in-test-mode; then echo "STILL IN TEST MODE. Run stop again."; exit 1; fi
     echo "Your site is back to normal."
     ;;
-  *) sed -n '2,7p' run.sh ;;
+  *) sed -n '2,8p' run.sh ;;
 esac

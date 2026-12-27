@@ -130,6 +130,7 @@ class NewOrder(BaseModel):
 
 @app.post("/orders", dependencies=[Depends(check_key)])
 def create_order(order: NewOrder):
+    time.sleep(float(get_setting("SLOW_SECONDS", 0)))  # a slow store, only for a load test
     if order.scenario == "sold_out":
         raise HTTPException(409, "sold_out")
     with database() as db:
