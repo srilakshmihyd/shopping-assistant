@@ -13,6 +13,14 @@ spec:
     metadata:
       labels: {app: outside, part-of: loadtest}
     spec:
+      # Real customers don't use our machines. So: never on a machine with a part of the shop.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - {key: app, operator: In, values: [backend, website, worker, pretend-store, redis]}
       containers:
         - name: outside
           image: BACKEND_IMAGE

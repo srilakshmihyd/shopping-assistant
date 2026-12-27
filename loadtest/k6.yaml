@@ -11,6 +11,14 @@ spec:
       labels: {part-of: loadtest}
     spec:
       restartPolicy: Never
+      # Real customers don't use our machines. So: never on a machine with a part of the shop.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - {key: app, operator: In, values: [backend, website, worker, pretend-store, redis]}
       containers:
         - name: k6
           image: grafana/k6:2.4.0
