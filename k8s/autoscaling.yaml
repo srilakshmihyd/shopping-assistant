@@ -1,4 +1,4 @@
-# HPA: how MANY backend pods. More when they are busy, fewer when it is quiet.
+# HPA: how MANY pods. More when they are busy, fewer when it is quiet.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -12,6 +12,20 @@ spec:
       resource:
         name: cpu
         # The goal: 60% of the CPU they reserved. pods = pods x busy% / 60%
+        target: {type: Utilization, averageUtilization: 60}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: website
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: website}
+  minReplicas: 2
+  maxReplicas: 5  # the CDN does most of its work, so it rarely needs more than 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
         target: {type: Utilization, averageUtilization: 60}
 ---
 # VPA: how BIG a pod should be. "Off" means: only recommend, change nothing.

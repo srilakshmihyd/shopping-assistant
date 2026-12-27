@@ -132,7 +132,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(up{job=\"backend\"})",
+         "expr": "count(count_over_time(up{job=\"backend\"}[30s]))",
          "legendFormat": "",
          "interval": "15s"
         }
@@ -241,7 +241,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay|cards|webhooks.*)\"}[1m])))",
          "legendFormat": "",
          "interval": "15s"
         }
@@ -408,7 +408,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(shop_open_pages)",
+         "expr": "sum(last_over_time(shop_open_pages[30s]))",
          "legendFormat": "",
          "interval": "15s"
         }
@@ -459,7 +459,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(up{job=\"backend\"})",
+         "expr": "count(count_over_time(up{job=\"backend\"}[30s]))",
          "legendFormat": "pods",
          "interval": "15s"
         }
@@ -594,7 +594,7 @@ data:
        "id": 10,
        "type": "timeseries",
        "title": "How long do clicks take?",
-       "description": "Without search and pay, which wait for other companies.",
+       "description": "Without search, pay and cards, which wait for other companies.",
        "datasource": {
         "type": "prometheus",
         "uid": "numbers"
@@ -641,7 +641,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "histogram_quantile(0.5, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "expr": "histogram_quantile(0.5, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay|cards|webhooks.*)\"}[1m])))",
          "legendFormat": "middle",
          "interval": "15s"
         },
@@ -651,7 +651,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay|cards|webhooks.*)\"}[1m])))",
          "legendFormat": "p95",
          "interval": "15s"
         },
@@ -661,7 +661,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "histogram_quantile(0.99, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "expr": "histogram_quantile(0.99, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay|cards|webhooks.*)\"}[1m])))",
          "legendFormat": "p99",
          "interval": "15s"
         }
@@ -971,7 +971,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(shop_database_waiting)",
+         "expr": "sum(last_over_time(shop_database_waiting[30s]))",
          "legendFormat": "waiting",
          "interval": "15s"
         }
@@ -988,19 +988,130 @@ data:
       },
       {
        "id": 16,
+       "type": "timeseries",
+       "title": "Which request is slow? p95 of each",
+       "description": "When clicks are slow, look here for the culprit.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 16,
+        "h": 9
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le, path) (rate(shop_request_seconds_bucket[1m])))",
+         "legendFormat": "{{path}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 17,
+       "type": "timeseries",
+       "title": "Backend: how many pods does the autoscaler allow?",
+       "description": "If they stay equal for long, the limit is too low.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 28,
+        "w": 8,
+        "h": 9
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "count(count_over_time(up{job=\"backend\"}[30s]))",
+         "legendFormat": "running",
+         "interval": "15s"
+        },
+        {
+         "refId": "B",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "vector(6)",
+         "legendFormat": "highest allowed",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 18,
        "type": "row",
        "title": "EVERY POD",
        "collapsed": false,
        "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 37,
         "w": 24,
         "h": 1
        },
        "panels": []
       },
       {
-       "id": 17,
+       "id": 19,
        "type": "timeseries",
        "title": "CPU of every pod",
        "description": "250m is a quarter of a CPU. From Google. It arrives a few minutes late.",
@@ -1010,7 +1121,7 @@ data:
        },
        "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 38,
         "w": 8,
         "h": 9
        },
@@ -1051,7 +1162,7 @@ data:
        }
       },
       {
-       "id": 18,
+       "id": 20,
        "type": "timeseries",
        "title": "Memory of every pod",
        "description": "Each reserved 512 MB. From Google. It arrives a few minutes late.",
@@ -1061,7 +1172,7 @@ data:
        },
        "gridPos": {
         "x": 8,
-        "y": 29,
+        "y": 38,
         "w": 8,
         "h": 9
        },
@@ -1101,7 +1212,7 @@ data:
        }
       },
       {
-       "id": 19,
+       "id": 21,
        "type": "timeseries",
        "title": "How many pods of each part?",
        "description": "From Google. It arrives a few minutes late.",
@@ -1111,7 +1222,7 @@ data:
        },
        "gridPos": {
         "x": 16,
-        "y": 29,
+        "y": 38,
         "w": 8,
         "h": 9
        },
@@ -1152,20 +1263,20 @@ data:
        }
       },
       {
-       "id": 20,
+       "id": 22,
        "type": "row",
        "title": "MACHINES",
        "collapsed": false,
        "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 47,
         "w": 24,
         "h": 1
        },
        "panels": []
       },
       {
-       "id": 21,
+       "id": 23,
        "type": "timeseries",
        "title": "How many machines?",
        "description": "Google adds and removes them. From Google. It arrives a few minutes late.",
@@ -1175,7 +1286,7 @@ data:
        },
        "gridPos": {
         "x": 0,
-        "y": 39,
+        "y": 48,
         "w": 6,
         "h": 8
        },
@@ -1216,7 +1327,7 @@ data:
        }
       },
       {
-       "id": 22,
+       "id": 24,
        "type": "timeseries",
        "title": "How busy is each machine?",
        "description": "Your pods and Google's helpers together. From Google. It arrives a few minutes late.",
@@ -1226,7 +1337,7 @@ data:
        },
        "gridPos": {
         "x": 6,
-        "y": 39,
+        "y": 48,
         "w": 6,
         "h": 8
        },
@@ -1266,7 +1377,7 @@ data:
        }
       },
       {
-       "id": 23,
+       "id": 25,
        "type": "timeseries",
        "title": "Pods on each machine",
        "description": "Only your own. From Google. It arrives a few minutes late.",
@@ -1276,7 +1387,7 @@ data:
        },
        "gridPos": {
         "x": 12,
-        "y": 39,
+        "y": 48,
         "w": 6,
         "h": 8
        },
@@ -1317,7 +1428,7 @@ data:
        }
       },
       {
-       "id": 24,
+       "id": 26,
        "type": "timeseries",
        "title": "Restarts (crashes)",
        "description": "Should stay at 0. From Google. It arrives a few minutes late.",
@@ -1327,7 +1438,7 @@ data:
        },
        "gridPos": {
         "x": 18,
-        "y": 39,
+        "y": 48,
         "w": 6,
         "h": 8
        },
@@ -1368,20 +1479,20 @@ data:
        }
       },
       {
-       "id": 25,
+       "id": 27,
        "type": "row",
        "title": "LOAD BALANCER",
        "collapsed": false,
        "gridPos": {
         "x": 0,
-        "y": 47,
+        "y": 56,
         "w": 24,
         "h": 1
        },
        "panels": []
       },
       {
-       "id": 26,
+       "id": 28,
        "type": "timeseries",
        "title": "Requests from the internet",
        "description": "200 = fine, 400 = the visitor's mistake, 500 = our mistake. From Google. It arrives a few minutes late.",
@@ -1391,7 +1502,7 @@ data:
        },
        "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 57,
         "w": 12,
         "h": 8
        },
@@ -1431,7 +1542,7 @@ data:
        }
       },
       {
-       "id": 27,
+       "id": 29,
        "type": "timeseries",
        "title": "How long visitors really wait, p95",
        "description": "With the way through the internet. Searches and open pages are in here too. From Google. It arrives a few minutes late.",
@@ -1441,7 +1552,7 @@ data:
        },
        "gridPos": {
         "x": 12,
-        "y": 48,
+        "y": 57,
         "w": 12,
         "h": 8
        },
