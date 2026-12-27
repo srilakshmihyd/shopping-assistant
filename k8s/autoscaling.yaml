@@ -9,7 +9,8 @@ metadata:
     scaledobject.keda.sh/transfer-hpa-ownership: "true"
 spec:
   scaleTargetRef: {name: backend}
-  minReplicaCount: 2   # if one fails, the other keeps working
+  # New pods can wait 2 minutes for space on a machine. 4 pods can carry a sudden crowd until then.
+  minReplicaCount: 4
   maxReplicaCount: 15  # each uses up to 2 of the database's 100 connections
   pollingInterval: 15
   advanced:
