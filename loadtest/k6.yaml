@@ -24,7 +24,8 @@ spec:
           image: grafana/k6:2.4.0
           args: ["run", "--quiet", "/loadtest/users.js"]
           env:
-            - {name: USERS, value: "HOW_MANY"}
+            - {name: STAGES, value: "ALL_STAGES"}
+            - {name: STEP, value: "STEP_SIZE"}
             - {name: SITE, value: "http://ENTRANCE"}  # the load balancer
           resources:
             requests: {cpu: "1", memory: 2Gi}
@@ -35,9 +36,11 @@ spec:
           command: ["python", "/loadtest/listeners.py"]
           env:
             - {name: USERS, value: "HOW_MANY"}
+            - {name: ARRIVE, value: "ARRIVE_SECONDS"}
+            - {name: SECONDS, value: "ALL_SECONDS"}
             - {name: SITE, value: "http://ENTRANCE"}
           resources:
-            requests: {cpu: 500m, memory: 512Mi}
+            requests: {cpu: 500m, memory: 1Gi}
           volumeMounts:
             - {name: files, mountPath: /loadtest}
       volumes:

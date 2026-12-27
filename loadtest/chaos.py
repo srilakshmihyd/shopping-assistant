@@ -1,0 +1,511 @@
+"""Breaks the site on purpose while customers are shopping, and writes a report.
+
+    ./loadtest/run.sh chaos              all scenarios
+    ./loadtest/run.sh chaos stripe       only those with "stripe" in their name
+
+Only in test mode. Whatever happens, everything is repaired at the end.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SITE = f"http://{os.environ['ENTRANCE']}"
+SPEED = float(os.environ.get("SPEED", 1))  # only for trying out this script
+REPORT = Path(__file__).parent / "chaos-report.md"
+SHOP = "app in (backend, website, worker, pretend-store, redis)"
+
+
+# ---------- Tools ----------
+
+
+def wait(seconds):
+    time.sleep(seconds / SPEED)
+
+
+def kubectl(*words, must_work=True):
+    done = subprocess.run(["kubectl", *words], capture_output=True, text=True, timeout=400)
+    if done.returncode and must_work:
+        raise RuntimeError(f"kubectl {' '.join(words)[:80]}: {done.stderr.strip()[-200:]}")
+    return done.stdout
+
+
+def python_in(deployment, code):
+    """Runs a few lines of Python inside one of our pods. Its last line prints JSON."""
+    for _ in range(5):  # the pod may be the one that we have just deleted
+        try:
+            return json.loads(kubectl("exec", f"deployment/{deployment}", "--", "python", "-c", code).splitlines()[-1])
+        except (RuntimeError, ValueError, IndexError) as problem:
+            error = problem
+            wait(5)
+    raise RuntimeError(error)
+
+
+def outside(path, method="GET"):
+    return python_in("outside", f"import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8002{path}', method='{method}')).read().decode())")
+
+
+def ask(path, user=1901, method="GET", data=None, timeout=10):
+    """One click. Gives (status, answer). Status 0 means: no answer."""
+    headers = {"Cookie": f"session=load-{user}", "Content-Type": "application/json"}
+    body = json.dumps(data).encode() if data is not None else None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(SITE + path, body, headers, method=method), timeout=timeout) as answer:
+            text = answer.read()
+            return answer.status, json.loads(text) if path.startswith("/api/") else text
+    except urllib.error.HTTPError as error:
+        return error.code, None
+    except (OSError, ValueError):
+        return 0, None
+
+
+# ---------- One more customer, who comes every second ----------
+
+visits = []  # (when, what, did it work?, seconds)
+closing = threading.Event()
+
+
+def visit(what, path):
+    started = time.time()
+    status, _ = ask(path)
+    visits.append((started, what, status == 200, time.time() - started))
+
+
+def visit_every_second():
+    with ThreadPoolExecutor(30) as people:
+        while not closing.wait(1 / SPEED):
+            people.submit(visit, "shop", "/api/state")
+            people.submit(visit, "website", "/")
+
+
+# ---------- Buying something ----------
+
+
+def new_purchase(user):
+    """Something in the cart, and checked out. Gives the number of the purchase."""
+    for path in ("/api/cart/load-1", "/api/cart/checkout"):
+        status, _ = ask(path, user, "POST")
+        if status != 200:
+            raise RuntimeError(f"{path} answered {status}")
+    _, state = ask("/api/state", user)
+    return next(p["id"] for p in state["purchases"] if p["status"] == "waiting")
+
+
+def pay(user, purchase):
+    return ask(f"/api/purchases/{purchase}/pay", user, "POST", {"card_id": "pm_pretend"}, timeout=40)[0]
+
+
+def status_of(user, purchase):
+    _, state = ask("/api/state", user)
+    return next((p["status"] for p in (state or {}).get("purchases", []) if p["id"] == purchase), "unknown")
+
+
+def times_charged(purchase):
+    return sum(charge["purchase"] == purchase for charge in outside("/book")["charges"])
+
+
+# ---------- What we break ----------
+
+
+class Scenario:
+    """break_it → wait → check → repair → wait. "stays_open": customers should hardly notice."""
+
+    name = real_life = expected = ""
+    stays_open = True
+    broken_for = 45
+    calm_after = 45
+
+    def break_it(self): ...
+    def check(self): return []  # [(did it work?, what we looked at)]
+    def repair(self): ...
+    def check_after(self): return []
+
+
+def delete(label, *more):
+    kubectl("delete", "pods", "-l", label, "--force", "--grace-period=0", "--wait=false", *more)
+
+
+class OneBackend(Scenario):
+    name = "One backend pod crashes"
+    real_life = "The program crashes or runs out of memory"
+    expected = "The others take over"
+
+    def break_it(self):
+        pod = kubectl("get", "pods", "-l", "app=backend", "--field-selector=status.phase=Running", "-o", "name").split()[0]
+        kubectl("delete", pod, "--force", "--grace-period=0", "--wait=false")
+
+
+class AllBackends(Scenario):
+    name = "ALL backend pods crash at once"
+    real_life = "A bug that hits every pod"
+    expected = "The shop closes for a moment and opens again by itself"
+    stays_open = False
+    broken_for = 90
+
+    def break_it(self): delete("app=backend")
+
+
+class AllWebsites(Scenario):
+    name = "ALL website pods crash at once"
+    real_life = "The same, for the pages themselves"
+    expected = "The CDN keeps some pages, and the pods come back by themselves"
+    stays_open = False
+    broken_for = 60
+
+    def break_it(self): delete("app=website")
+
+
+class Machine(Scenario):
+    name = "A whole machine is lost"
+    real_life = "Broken hardware, or Google restarts it"
+    expected = "Its pods start on other machines"
+    stays_open = False
+    broken_for = 120
+    machine = None
+
+    def break_it(self):
+        where = "jsonpath={range .items[*]}{.spec.nodeName}{\"\\n\"}{end}"
+        machines = kubectl("get", "pods", "-l", "app=backend", "--field-selector=status.phase=Running", "-o", where).split()
+        self.machine = max(set(machines), key=machines.count)
+        kubectl("cordon", self.machine, must_work=False)  # if Google does not allow this, its pods are still removed
+        delete(SHOP, f"--field-selector=spec.nodeName={self.machine}")
+
+    def repair(self):
+        if self.machine:
+            kubectl("uncordon", self.machine, must_work=False)
+
+
+class WorkersDie(Scenario):
+    name = "Workers die while sending orders, 3 times"
+    real_life = "A crash in the middle of a job"
+    expected = "Another worker finishes the job. Nothing is lost or sent twice"
+
+    def break_it(self):
+        for _ in range(3):
+            delete("app=worker")
+            wait(20)
+
+
+class NoWorkers(Scenario):
+    name = "No worker at all for a minute"
+    real_life = "A broken worker version"
+    expected = "Orders wait in the line, customers notice nothing"
+    broken_for = 60
+
+    def break_it(self): kubectl("annotate", "scaledobject", "worker", "autoscaling.keda.sh/paused-replicas=0", "--overwrite")
+    def repair(self): kubectl("annotate", "scaledobject", "worker", "autoscaling.keda.sh/paused-replicas-")
+
+
+class NoRedis(Scenario):
+    name = "Redis is gone, and the job line with it"
+    real_life = "Redis crashes. It keeps nothing on disk"
+    expected = "Slower, but open. Workers find the paid orders in the database"
+    broken_for = 60
+
+    def break_it(self): kubectl("scale", "deployment", "redis", "--replicas=0")
+
+    def check(self):
+        return [(ask("/api/search?q=yoga+mat&budget=100", 1902, timeout=30)[0] == 200, "searching works without Redis")]
+
+    def repair(self): kubectl("scale", "deployment", "redis", "--replicas=1")
+
+
+class NoStore(Scenario):
+    name = "The store is down"
+    real_life = "The company that delivers has a problem"
+    expected = "People can still buy. The orders are sent later"
+    broken_for = 60
+    calm_after = 75
+
+    def break_it(self): kubectl("scale", "deployment", "pretend-store", "--replicas=0")
+
+    def check(self):
+        purchase = new_purchase(1903)
+        return [(pay(1903, purchase) == 200, "a customer can pay while the store is down")]
+
+    def repair(self): kubectl("scale", "deployment", "pretend-store", "--replicas=1")
+
+
+class StoreRepeats(Scenario):
+    name = "The store sends every message twice"
+    real_life = "Webhooks often arrive more than once"
+    expected = "The second message changes nothing"
+
+    def count(self):
+        return python_in("backend", "import db, json\nwith db.reading() as d: print(json.dumps(d.execute(\"SELECT COUNT(*) AS n FROM"
+                         " (SELECT purchase_id, status FROM delivery_events GROUP BY purchase_id, status HAVING COUNT(*) > 1) AS twice\").fetchone()))")["n"]
+
+    def break_it(self):
+        self.again = python_in("pretend-store", "import main, time\nwith main.database() as d: print(d.execute('UPDATE events SET sent = 0 WHERE sent = 1 AND time > %s', (time.time() - 300,)).rowcount)")
+
+    def check(self):
+        return [(self.count() == 0, f"{self.again} messages sent again, and none was saved twice")]
+
+
+class DoubleClick(Scenario):
+    name = "Stripe: a customer clicks Pay 10 times at once"
+    real_life = "An impatient customer, or a bad connection"
+    expected = "One payment"
+    broken_for = 5
+    calm_after = 5
+
+    def break_it(self):
+        self.purchase = new_purchase(1904)
+        with ThreadPoolExecutor(10) as fingers:
+            self.answers = list(fingers.map(lambda _: pay(1904, self.purchase), range(10)))
+
+    def check(self):
+        return [(times_charged(self.purchase) == 1, f"charged {times_charged(self.purchase)} time, {self.answers.count(200)} of 10 clicks accepted"),
+                (status_of(1904, self.purchase) == "paid", "the purchase is paid")]
+
+
+class StripeDown(Scenario):
+    name = "Stripe is down"
+    real_life = "The payment company has a problem"
+    expected = "Paying gives a clear error, the rest works, and paying again later works"
+
+    def break_it(self):
+        self.purchase = new_purchase(1905)
+        outside("/control?stripe=down", "POST")
+
+    def check(self):
+        return [(pay(1905, self.purchase) in (502, 503), "paying gives an error, not a crash"),
+                (status_of(1905, self.purchase) == "waiting", "the purchase is still there")]
+
+    def repair(self): outside("/control", "POST")
+
+    def check_after(self):
+        return [(pay(1905, self.purchase) == 200, "paying again works"), (times_charged(self.purchase) == 1, "charged once")]
+
+
+class AnswerLost(Scenario):
+    name = "Stripe takes the money, but its answer is lost"
+    real_life = "The connection breaks at the worst moment"
+    expected = "Trying again does not charge twice, and nobody pays for nothing"
+    broken_for = 30
+
+    def break_it(self):
+        self.again, self.leaves = new_purchase(1906), new_purchase(1907)
+        outside("/control?stripe=lost", "POST")
+        pay(1906, self.again)
+        pay(1907, self.leaves)  # this customer sees the error and closes the page
+
+    def repair(self): outside("/control", "POST")
+
+    def check_after(self):
+        second = pay(1906, self.again)
+        found = [(second == 200 and times_charged(self.again) == 1, f"the customer who tries again is charged {times_charged(self.again)} time")]
+        for _ in range(15):  # does the shop find out by itself?
+            if status_of(1907, self.leaves) == "paid":
+                break
+            wait(10)
+        return found + [(status_of(1907, self.leaves) == "paid", f"the customer who left has paid. The shop says: {status_of(1907, self.leaves)}")]
+
+
+class SearchDown(Scenario):
+    name = "SerpApi is down"
+    real_life = "The search company has a problem, or our plan is used up"
+    expected = "Known searches still work, new ones give an error"
+
+    def break_it(self):
+        ask("/api/search?q=yoga+mat&budget=100", 1908, timeout=30)  # now it is remembered
+        outside("/control?search=down", "POST")
+
+    def check(self):
+        known, new = (ask(f"/api/search?q={q}&budget=100", 1908, timeout=30)[0] for q in ("yoga+mat", f"new+{int(time.time())}"))
+        return [(known == 200, "a known search works"), (new in (502, 503), "a new search gives an error, not a crash")]
+
+    def repair(self): outside("/control", "POST")
+
+
+class DatabaseLines(Scenario):
+    name = "All database connections are cut"
+    real_life = "The database restarts, or the network breaks"
+    expected = "The pods connect again by themselves"
+
+    def break_it(self):
+        self.cut = python_in("backend", "import db\nwith db.reading() as d: print(d.execute('SELECT COUNT(pg_terminate_backend(pid)) AS n FROM pg_stat_activity"
+                             " WHERE usename = current_user AND datname = current_database() AND pid <> pg_backend_pid()').fetchone()['n'])")
+
+    def check(self): return [(self.cut > 0, f"{self.cut} connections were cut")]
+
+
+class BadVersion(Scenario):
+    name = "A broken version is released"
+    real_life = "A mistake in a push"
+    expected = "The old pods keep working"
+    broken_for = 60
+    image = None
+
+    def break_it(self):
+        self.image = kubectl("get", "deployment", "backend", "-o", "jsonpath={.spec.template.spec.containers[0].image}")
+        kubectl("set", "image", "deployment/backend", f"backend={self.image.rsplit(':', 1)[0]}:does-not-exist")
+
+    def repair(self):
+        if self.image:
+            kubectl("set", "image", "deployment/backend", f"backend={self.image}")
+
+
+class NewVersion(Scenario):
+    name = "A normal new version, while people are shopping"
+    real_life = "Every push"
+    expected = "Nobody notices"
+    broken_for = 120
+
+    def break_it(self): kubectl("rollout", "restart", "deployment/backend")
+
+
+class Everything(Scenario):
+    name = "EVERY pod of the shop crashes at once"
+    real_life = "The worst day"
+    expected = "Everything comes back by itself, and no order is lost"
+    stays_open = False
+    broken_for = 150
+
+    def break_it(self): delete(SHOP)
+
+
+SCENARIOS = [OneBackend, AllBackends, AllWebsites, Machine, WorkersDie, NoWorkers, NoRedis, NoStore, StoreRepeats,
+             DoubleClick, StripeDown, AnswerLost, SearchDown, DatabaseLines, BadVersion, NewVersion, Everything]
+
+
+# ---------- Running and judging ----------
+
+
+def run(scenario):
+    print(f"\n{time.strftime('%H:%M:%S')}  {scenario.name}", flush=True)
+    started, checks = time.time(), []
+    try:
+        try:
+            scenario.break_it()
+            wait(scenario.broken_for)
+            checks += scenario.check()
+        finally:
+            scenario.repair()
+        wait(scenario.calm_after)
+        checks += scenario.check_after()
+    except Exception as error:  # one failed scenario must not stop the others
+        checks.append((False, f"the test itself had a problem: {type(error).__name__} {str(error)[:150]}"))
+    ended = time.time()
+
+    seen = [v for v in visits if started <= v[0] < ended]
+    failed = [v for v in seen if not v[2]]
+    closed = failed[-1][0] - failed[0][0] + 1 if failed else 0
+    at_the_end = [v for v in seen if v[0] > ended - 15 / SPEED]
+    if scenario.stays_open:
+        checks.insert(0, (len(failed) <= len(seen) * 0.03, "customers hardly noticed"))
+    checks.insert(0, (all(v[2] for v in at_the_end) and bool(at_the_end), "it works again at the end, without help"))
+    result = {
+        "name": scenario.name, "real_life": scenario.real_life, "expected": scenario.expected, "checks": checks,
+        "good": all(good for good, _ in checks), "visits": len(seen), "failed": len(failed), "closed": closed,
+        "slowest": max((v[3] for v in seen), default=0),
+    }
+    print(f"          {'PASS' if result['good'] else 'FAIL'}  {len(failed)} of {len(seen)} visits failed, problems for {closed:.0f} s", flush=True)
+    for good, text in checks:
+        print(f"            {'ok ' if good else 'NO '} {text}", flush=True)
+    return result
+
+
+def audit():
+    """Compares Stripe's cash book with our database. This is where lost money would show up."""
+    ours = python_in("backend", """
+import db, jobs, json
+with db.reading() as d:
+    rows = d.execute("SELECT id, status, total, payment_id, delivery_status FROM purchases WHERE payment_id IS NOT NULL OR status IN ('waiting', 'paying', 'rejected', 'store')").fetchall()
+    told = d.execute("SELECT COUNT(*) AS n FROM notifications WHERE text LIKE 'Test payment%'").fetchone()['n']
+print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line()), 'given_up': jobs.how_many('failed-' + jobs.line())}))""")
+    book = outside("/book")
+    purchases = {row["id"]: row for row in ours["rows"]}
+    given_back = set(book["refunds"])
+    charged = {}
+    for charge in book["charges"]:
+        charged.setdefault(charge["purchase"], []).append(charge)
+    paid = [row for row in ours["rows"] if row["status"] in ("paid", "refunded")]
+    booked = {charge["id"] for charge in book["charges"]}
+    problems = {
+        "Customers charged twice": sum(len([c for c in all_ if c["id"] not in given_back]) > 1 for all_ in charged.values()),
+        "Money taken, but the purchase is not paid": sum(
+            purchases.get(number, {}).get("status") not in ("paid", "refunded") and any(c["id"] not in given_back for c in all_) for number, all_ in charged.items()),
+        "Wrong amount taken": sum(c["amount"] != purchases[n]["total"] for n, all_ in charged.items() if n in purchases for c in all_),
+        "Marked as paid, but no money came": sum(row["payment_id"] not in booked for row in paid),
+        "Paid, but the store never got the order": sum(row["status"] == "paid" and not row["delivery_status"] for row in paid),
+        "Payments that hang in the middle": sum(row["status"] == "paying" for row in ours["rows"]),
+        "Payment messages missing or doubled": abs(ours["told"] - len(paid)),
+    }
+    facts = {"Payments in Stripe's cash book": len(book["charges"]), "Stripe was asked again, and charged only once": sum(c["asked"] > 1 for c in book["charges"]),
+             "Paid purchases in our database": len(paid), "Jobs still in the line": ours["waiting"], "Jobs given up after 5 tries": ours["given_up"]}
+    return problems, facts
+
+
+def write_report(results, problems, facts):
+    good = sum(result["good"] for result in results)
+    lines = ["# Chaos test report", "", f"{time.strftime('%Y-%m-%d %H:%M')} · {os.environ.get('CUSTOMERS', '?')} customers were shopping · **{good} of {len(results)} scenarios passed**", "",
+             "## What we broke", "", "| | Scenario | Failed visits | Problems for | Slowest |", "|---|---|---|---|---|"]
+    lines += [f"| {'✅' if r['good'] else '❌'} | {r['name']} | {r['failed']} of {r['visits']} | {r['closed']:.0f} s | {r['slowest']:.1f} s |" for r in results]
+    lines += ["", "One extra customer opened the shop and the website every second.", "", "## Money and orders", ""]
+    if problems is None:
+        lines += [f"❌ This could not be checked: {facts}"]
+    else:
+        lines += ["| | Question | Count |", "|---|---|---|"]
+        lines += [f"| {'❌' if n else '✅'} | {question} | {n} |" for question, n in problems.items()]
+        lines += [""] + [f"- {fact}: {n}" for fact, n in facts.items()]
+    lines += ["", "## Details", ""]
+    for r in results:
+        lines += [f"### {'✅' if r['good'] else '❌'} {r['name']}", "", f"In real life: {r['real_life']}. Expected: {r['expected']}.", ""]
+        lines += [f"- {'✅' if ok else '❌'} {text}" for ok, text in r["checks"]] + [""]
+    REPORT.write_text("\n".join(lines) + "\n")
+    return "\n".join(lines[: lines.index("## Details")])
+
+
+def stop(*_):
+    raise KeyboardInterrupt
+
+
+def main():
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)  # Cloud Shell disconnected
+    wanted = " ".join(sys.argv[1:]).lower()
+    chosen = [kind() for kind in SCENARIOS if wanted in kind.name.lower()]
+    if not chosen:
+        sys.exit("No scenario has that in its name:\n  " + "\n  ".join(kind.name for kind in SCENARIOS))
+    try:
+        outside("/control", "POST")
+    except RuntimeError:
+        sys.exit("The stand-ins are too old for this test. Run first: ./loadtest/run.sh start")
+
+    visitor = threading.Thread(target=visit_every_second, daemon=True)
+    visitor.start()
+    results = []
+    try:
+        normal = Scenario()
+        normal.name, normal.real_life, normal.expected = "Nothing is broken", "A normal day, to compare", "Everything works"
+        results.append(run(normal))
+        for scenario in chosen:
+            results.append(run(scenario))
+    except KeyboardInterrupt:
+        print("\nStopped early. The scenario that was running has been repaired.")
+    closing.set()
+
+    print("\nComparing Stripe's cash book with our database. Late orders get up to 6 minutes...", flush=True)
+    try:
+        for _ in range(24):
+            problems, facts = audit()
+            if not problems["Paid, but the store never got the order"] and not problems["Payments that hang in the middle"]:
+                break
+            wait(15)
+    except Exception as error:
+        problems, facts = None, str(error)[:200]
+    print("\n" + write_report(results, problems, facts))
+    print(f"The whole report: {REPORT}")
+
+
+if __name__ == "__main__":
+    main()

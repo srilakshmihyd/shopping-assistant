@@ -12,7 +12,7 @@ import httpx
 
 SITE = os.environ["SITE"]
 USERS = int(os.environ["USERS"])
-ARRIVE = float(os.environ.get("ARRIVE", 60))  # they arrive during the first minute, like in users.js
+ARRIVE = float(os.environ.get("ARRIVE", 60))  # they arrive as in users.js
 SECONDS = float(os.environ.get("SECONDS", 250))
 
 counts = {"open": 0, "most open": 0, "news": 0, "page updates that failed": 0, "lost connections": 0}

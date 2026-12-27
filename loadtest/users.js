@@ -2,16 +2,24 @@
 // In a visit of 10 minutes: 3 searches, 6 cart clicks, and 1 purchase.
 import http from 'k6/http'
 import { check, sleep } from 'k6'
+import exec from 'k6/execution'
 
 const SITE = __ENV.SITE
-const USERS = Number(__ENV.USERS || 10)
+// How many customers, and when. "60s:500 180s:500" means: grow to 500 in a minute, then stay for 3.
+const STAGES = (__ENV.STAGES || '10s:10 50s:10').split(' ').map((stage) => {
+  const [duration, target] = stage.split(':')
+  return { duration, target: Number(target) }
+})
+// Only in a stress test: how many customers each step adds. The report then shows every size.
+const STEP = Number(__ENV.STEP || 0)
+const sizes = {}
+for (const { target } of STEP ? STAGES : []) {
+  sizes[`http_req_duration{step:page,size:${target}}`] = ['p(95)<500']
+  sizes[`http_req_failed{size:${target}}`] = ['rate<0.01']
+}
 
 export const options = {
-  stages: [
-    { duration: __ENV.RAMP || '1m', target: USERS }, // they arrive little by little
-    { duration: __ENV.HOLD || '3m', target: USERS }, // and stay
-    { duration: '10s', target: 0 },
-  ],
+  stages: [...STAGES, { duration: '10s', target: 0 }],
   // Our goals for each step: 95 of 100 customers must wait less than this (milliseconds).
   thresholds: {
     'http_req_duration{step:page}': ['p(95)<500'],
@@ -20,6 +28,7 @@ export const options = {
     'http_req_duration{step:checkout}': ['p(95)<500'],
     'http_req_duration{step:pay}': ['p(95)<2500'],
     http_req_failed: ['rate<0.01'],
+    ...sizes,
   },
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
 }
@@ -33,10 +42,12 @@ const chance = (n) => Math.random() < n
 const think = () => sleep(1 + Math.random() * 2) // people read before they click
 
 function send(method, path, step, data) {
+  const tags = { step, name: step }
+  if (STEP) tags.size = String(Math.ceil(exec.instance.vusActive / STEP) * STEP)
   const answer = http.request(method, `${SITE}/api${path}`, data ? JSON.stringify(data) : null, {
     cookies: { session: `load-${((__VU - 1) % 2000) + 1}` },
     headers: { 'Content-Type': 'application/json' },
-    tags: { step, name: step },
+    tags,
   })
   check(answer, { [`${step} works`]: (r) => r.status === 200 })
   return answer

@@ -3,7 +3,14 @@
 # In Cloud Shell:
 #   ./loadtest/run.sh start      put the site into test mode, with 2,000 pretend customers
 #   ./loadtest/run.sh watch      show live which pods and machines do the work (second tab)
-#   ./loadtest/run.sh go 100     send 100 pretend customers for about 4 minutes, then show the report
+#   ./loadtest/run.sh smoke      10 customers for 1 minute: does everything work?
+#   ./loadtest/run.sh load       500 customers for 15 minutes: a normal busy day
+#   ./loadtest/run.sh spike      2,100 customers within one minute (add a number to change it)
+#   ./loadtest/run.sh stress     1,000 more every 3 minutes, up to 5,000: where is the limit?
+#   ./loadtest/run.sh soak       500 customers for an hour: does something slowly get worse?
+#   ./loadtest/run.sh chaos      break 17 things while 500 customers are shopping, and write a report (about 45 minutes)
+#   ./loadtest/run.sh all        smoke, spike, stress and chaos, one after another (about an hour and a half)
+#   ./loadtest/run.sh report     show the last report again
 #   ./loadtest/run.sh slow-store 5   the pretend store needs 5 seconds for each order (0 = normal)
 #   ./loadtest/run.sh stop       back to normal
 #
@@ -30,6 +37,58 @@ forget-searches() { # only those of the test database, so every test starts with
     "local names = redis.call('KEYS', 'search:shop_test:*') for _, name in ipairs(names) do redis.call('DEL', name) end return #names" 0
 }
 
+run-test() { # how many customers, seconds until all have arrived, seconds that they stay
+  in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
+  echo "Forgetting the searches of earlier tests:"
+  forget-searches
+  save-files
+  kubectl delete job k6 --ignore-not-found
+  sed -e "s|HOW_MANY|$1|" -e "s|ALL_STAGES|${STAGES:-$2s:$1 $3s:$1}|" -e "s|STEP_SIZE|${STEP:-0}|" \
+    -e "s|ARRIVE_SECONDS|$2|" -e "s|ALL_SECONDS|$(($2 + $3 + 10))|" \
+    -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" k6.yaml | kubectl apply -f -
+  echo "Sending $1 pretend customers. The report comes in about $((($2 + $3) / 60 + 1)) minutes."
+  echo "If Cloud Shell disconnects, the test goes on. Later: ./loadtest/run.sh report"
+  # Kubernetes needs a moment to create the pod.
+  until kubectl get pods -l job-name=k6 -o name 2>/dev/null | grep -q pod; do sleep 2; done
+  kubectl wait --for=condition=ready pod -l job-name=k6 --timeout=10m
+  # Measure while everyone is there.
+  (sleep $(($2 + $3 * 3 / 4)); echo "--- CPU and memory while busy"; kubectl top pods) &
+  kubectl logs -f job/k6 -c k6
+  kubectl logs -f job/k6 -c listeners
+}
+
+chaos() { # the breaking itself is in chaos.py
+  in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
+  customers=$(mktemp)
+  run-test 500 60 3600 > "$customers" 2>&1 &
+  echo "500 customers are coming. We start in 2 minutes, when they are all shopping."
+  sleep 120
+  ENTRANCE=$(entrance) CUSTOMERS=500 python3 chaos.py "$@" || true
+  # The customers may go home now. k6 then writes its report.
+  kubectl exec job/k6 -c k6 -- kill -INT 1 || true
+  sleep 20
+  echo "What the 500 customers saw, everything together:"
+  kubectl logs job/k6 -c k6 --tail=60 | grep -E "http_req_failed|checks_succeeded|step:page|step:pay" || true
+  kubectl delete job k6 --ignore-not-found
+}
+
+passed() { # did the last test reach its goals?
+  for _ in {1..12}; do
+    [ "$(kubectl get job k6 -o jsonpath='{.status.succeeded}')" != 1 ] || return 0
+    [ "$(kubectl get job k6 -o jsonpath='{.status.failed}')" != 1 ] || return 1
+    sleep 5
+  done
+  return 1
+}
+
+wait-until-quiet() { # every test starts with the same number of pods
+  echo "Waiting until the extra pods are gone (5 to 10 minutes)..."
+  for _ in {1..40}; do
+    [ "$(kubectl get deployment backend -o jsonpath='{.spec.replicas}')" -gt 4 ] || return 0
+    sleep 15
+  done
+}
+
 wait-for-site() {
   kubectl rollout status deployment/backend --timeout=10m
   kubectl rollout status deployment/worker --timeout=10m
@@ -39,6 +98,7 @@ case "${1:-}" in
   start)
     save-files
     sed "s|BACKEND_IMAGE|$(live-image)|" outside.yaml | kubectl apply -f -
+    kubectl rollout restart deployment/outside # an empty cash book, and the newest outside.py
     kubectl rollout status deployment/outside --timeout=10m
     kubectl set env deployment/backend deployment/worker DB_NAME=shop_test \
       SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend SERPAPI_PER_DAY=1000000 \
@@ -52,26 +112,34 @@ case "${1:-}" in
     kubectl exec -i deployment/backend -- python - < seed.py
     until in-test-mode; do echo "Waiting for the site..."; sleep 5; done
     echo "Ready: your site is in TEST MODE."
-    echo "Second tab: ./loadtest/run.sh watch     Then here: ./loadtest/run.sh go 100"
+    echo "Second tab: ./loadtest/run.sh watch     Then here: ./loadtest/run.sh smoke"
     echo "When you are finished: ./loadtest/run.sh stop"
     ;;
   watch) exec python3 watch.py "${2:-backend}" ;;
-  go)
-    users=${2:-10}
-    in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
-    echo "Forgetting the searches of earlier tests:"
-    forget-searches
-    save-files
-    kubectl delete job k6 --ignore-not-found
-    sed -e "s|HOW_MANY|$users|" -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" k6.yaml | kubectl apply -f -
-    echo "Sending $users pretend customers. The report comes in about 5 minutes."
-    # Kubernetes needs a moment to create the pod.
-    until kubectl get pods -l job-name=k6 -o name 2>/dev/null | grep -q pod; do sleep 2; done
-    kubectl wait --for=condition=ready pod -l job-name=k6 --timeout=10m
-    # Measure while everyone is there.
-    (sleep 200; echo "--- CPU and memory while busy"; kubectl top pods) &
-    kubectl logs -f job/k6 -c k6
-    kubectl logs -f job/k6 -c listeners
+  smoke) run-test "${2:-10}" 10 50 ;;
+  load) run-test "${2:-500}" 300 600 ;;
+  spike | go) run-test "${2:-2100}" 60 180 ;;
+  soak) run-test "${2:-500}" 120 3600 ;;
+  stress)
+    most=${2:-5000}
+    stages=""
+    for ((size = 1000; size <= most; size += 1000)); do stages+="60s:$size 120s:$size "; done
+    STAGES="${stages% }" STEP=1000 run-test "$most" $((most / 1000 * 180 - 120)) 120
+    ;;
+  chaos) chaos "${@:2}" ;;
+  all)
+    ./run.sh smoke
+    passed || { echo "Stopped: the smoke test failed."; exit 1; }
+    ./run.sh spike
+    passed || { echo "Stopped: the spike test did not reach its goals. Fix that first."; exit 1; }
+    wait-until-quiet
+    ./run.sh stress # it may fail: we are looking for the limit
+    wait-until-quiet
+    ./run.sh chaos
+    ;;
+  report)
+    kubectl logs job/k6 -c k6 --tail=80
+    kubectl logs job/k6 -c listeners --tail=1
     ;;
   slow-store)
     in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
@@ -89,5 +157,5 @@ case "${1:-}" in
     if in-test-mode; then echo "STILL IN TEST MODE. Run stop again."; exit 1; fi
     echo "Your site is back to normal."
     ;;
-  *) sed -n '2,8p' run.sh ;;
+  *) sed -n '2,15p' run.sh ;;
 esac
