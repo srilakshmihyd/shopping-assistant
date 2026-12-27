@@ -872,7 +872,7 @@ data:
        "id": 14,
        "type": "timeseries",
        "title": "Database connections",
-       "description": "The line is the limit of our small database.",
+       "description": "The line is the limit of our database.",
        "datasource": {
         "type": "prometheus",
         "uid": "numbers"
@@ -906,7 +906,7 @@ data:
            },
            {
             "color": "red",
-            "value": 25
+            "value": 100
            }
           ]
          }
@@ -1082,7 +1082,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "vector(6)",
+         "expr": "vector(15)",
          "legendFormat": "highest allowed",
          "interval": "15s"
         }

@@ -6,7 +6,7 @@ metadata:
 spec:
   scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: backend}
   minReplicas: 2  # if one fails, the other keeps working
-  maxReplicas: 6  # each uses up to 2 of the database's 25 connections
+  maxReplicas: 15  # 2,100 customers need about 11. Each uses up to 2 of the database's 100 connections
   metrics:
     - type: Resource
       resource:
