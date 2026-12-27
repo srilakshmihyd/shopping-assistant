@@ -21,7 +21,8 @@ from pathlib import Path
 SITE = f"http://{os.environ['ENTRANCE']}"
 SPEED = float(os.environ.get("SPEED", 1))  # only for trying out this script
 REPORT = Path(__file__).parent / "chaos-report.md"
-SHOP = "app in (backend, website, worker, pretend-store, redis)"
+PARTS = ["backend", "website", "worker", "pretend-store", "redis"]
+SHOP = f"app in ({', '.join(PARTS)})"
 
 
 # ---------- Tools ----------
@@ -65,6 +66,57 @@ def ask(path, user=1901, method="GET", data=None, timeout=10):
         return error.code, None
     except (OSError, ValueError):
         return 0, None
+
+
+# ---------- Is everything there again? ----------
+
+closed_machines = set()
+right_image = None  # the backend version that was live when we started
+
+
+def missing_parts():
+    """The parts that do not have all their pods, or still have pods of an older version."""
+    found = {d["metadata"]["name"]: d for d in json.loads(kubectl("get", "deployments", "-o", "json"))["items"]}
+    missing = []
+    for part in PARTS:
+        wanted = found[part]["spec"].get("replicas", 1)
+        status = found[part].get("status", {})
+        counts = [status.get(name, 0) for name in ("replicas", "updatedReplicas", "readyReplicas")]
+        if wanted < 1 or counts != [wanted] * 3:
+            missing.append(part)
+    return missing
+
+
+def switch_everything_on():
+    """Undoes everything that any scenario can do. Doing it twice does no harm."""
+    for part in ("redis", "pretend-store"):
+        kubectl("scale", "deployment", part, "--replicas=1", must_work=False)
+    kubectl("annotate", "scaledobject", "worker", "autoscaling.keda.sh/paused-replicas-", must_work=False)
+    for machine in list(closed_machines):
+        kubectl("uncordon", machine, must_work=False)
+        closed_machines.discard(machine)
+    if right_image:
+        kubectl("set", "image", "deployment/backend", f"backend={right_image}", must_work=False)
+    try:
+        outside("/control", "POST")
+    except RuntimeError as error:
+        print(f"The stand-ins do not answer: {error}")
+
+
+def wait_until_complete():
+    """No scenario may start before every pod is back. Gives the seconds it took, or None."""
+    started = time.time()
+    helped = False
+    while time.time() - started < 420:
+        missing = missing_parts()
+        if not missing and ask("/api/state")[0] == 200:
+            return time.time() - started
+        if not helped and time.time() - started > 180 / SPEED:
+            print(f"            still missing: {', '.join(missing) or 'the site does not answer'}. Switching everything on again.", flush=True)
+            switch_everything_on()
+            helped = True
+        time.sleep(3)
+    return None
 
 
 # ---------- One more customer, who comes every second ----------
@@ -175,12 +227,14 @@ class Machine(Scenario):
         where = "jsonpath={range .items[*]}{.spec.nodeName}{\"\\n\"}{end}"
         machines = kubectl("get", "pods", "-l", "app=backend", "--field-selector=status.phase=Running", "-o", where).split()
         self.machine = max(set(machines), key=machines.count)
+        closed_machines.add(self.machine)
         kubectl("cordon", self.machine, must_work=False)  # if Google does not allow this, its pods are still removed
         delete(SHOP, f"--field-selector=spec.nodeName={self.machine}")
 
     def repair(self):
         if self.machine:
             kubectl("uncordon", self.machine, must_work=False)
+            closed_machines.discard(self.machine)
 
 
 class WorkersDie(Scenario):
@@ -343,15 +397,9 @@ class BadVersion(Scenario):
     real_life = "A mistake in a push"
     expected = "The old pods keep working"
     broken_for = 60
-    image = None
 
-    def break_it(self):
-        self.image = kubectl("get", "deployment", "backend", "-o", "jsonpath={.spec.template.spec.containers[0].image}")
-        kubectl("set", "image", "deployment/backend", f"backend={self.image.rsplit(':', 1)[0]}:does-not-exist")
-
-    def repair(self):
-        if self.image:
-            kubectl("set", "image", "deployment/backend", f"backend={self.image}")
+    def break_it(self): kubectl("set", "image", "deployment/backend", f"backend={right_image.rsplit(':', 1)[0]}:does-not-exist")
+    def repair(self): kubectl("set", "image", "deployment/backend", f"backend={right_image}")
 
 
 class NewVersion(Scenario):
@@ -402,6 +450,8 @@ def run(scenario):
     at_the_end = [v for v in seen if v[0] > ended - 15 / SPEED]
     if scenario.stays_open:
         checks.insert(0, (len(failed) <= len(seen) * 0.03, "customers hardly noticed"))
+    seconds = wait_until_complete()  # the next scenario starts with a complete shop
+    checks.append((seconds is not None, "all pods are back" if seconds is not None else f"still missing after 7 minutes: {', '.join(missing_parts())}"))
     checks.insert(0, (all(v[2] for v in at_the_end) and bool(at_the_end), "it works again at the end, without help"))
     result = {
         "name": scenario.name, "real_life": scenario.real_life, "expected": scenario.expected, "checks": checks,
@@ -414,6 +464,13 @@ def run(scenario):
     return result
 
 
+def send_customers_home():
+    """k6 stops, and we wait until the last clicks are finished. Otherwise a payment that is
+    just happening would look like lost money."""
+    kubectl("exec", "job/k6", "-c", "k6", "--", "kill", "-INT", "1", must_work=False)
+    wait(60)
+
+
 def audit():
     """Compares Stripe's cash book with our database. This is where lost money would show up."""
     ours = python_in("backend", """
@@ -423,6 +480,8 @@ with db.reading() as d:
     told = d.execute("SELECT COUNT(*) AS n FROM notifications WHERE text LIKE 'Test payment%'").fetchone()['n']
 print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line()), 'given_up': jobs.how_many('failed-' + jobs.line())}))""")
     book = outside("/book")
+    if book["name"] != book_name:
+        raise RuntimeError("the stand-in for Stripe has restarted, so its cash book is not complete")
     purchases = {row["id"]: row for row in ours["rows"]}
     given_back = set(book["refunds"])
     charged = {}
@@ -470,6 +529,7 @@ def stop(*_):
 
 
 def main():
+    global right_image, book_name
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)  # Cloud Shell disconnected
     wanted = " ".join(sys.argv[1:]).lower()
@@ -478,8 +538,13 @@ def main():
         sys.exit("No scenario has that in its name:\n  " + "\n  ".join(kind.name for kind in SCENARIOS))
     try:
         outside("/control", "POST")
-    except RuntimeError:
+        book_name = outside("/book")["name"]
+    except (RuntimeError, KeyError):
         sys.exit("The stand-ins are too old for this test. Run first: ./loadtest/run.sh start")
+
+    right_image = kubectl("get", "deployment", "backend", "-o", "jsonpath={.spec.template.spec.containers[0].image}")
+    if wait_until_complete() is None:
+        sys.exit(f"Not started: the shop is not complete. Missing: {', '.join(missing_parts())}")
 
     visitor = threading.Thread(target=visit_every_second, daemon=True)
     visitor.start()
@@ -491,10 +556,14 @@ def main():
         for scenario in chosen:
             results.append(run(scenario))
     except KeyboardInterrupt:
-        print("\nStopped early. The scenario that was running has been repaired.")
+        switch_everything_on()
+        print("\nStopped early. Everything is switched on again.")
     closing.set()
 
-    print("\nComparing Stripe's cash book with our database. Late orders get up to 6 minutes...", flush=True)
+    switch_everything_on()
+    print("\nSending the customers home...", flush=True)
+    send_customers_home()
+    print("Comparing Stripe's cash book with our database. Late orders get up to 6 minutes...", flush=True)
     try:
         for _ in range(24):
             problems, facts = audit()

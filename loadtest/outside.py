@@ -6,6 +6,7 @@ The chaos test can break them (/control) and look into their cash book (/book)."
 import asyncio
 import hashlib
 import random
+import secrets
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
@@ -13,6 +14,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 app = FastAPI()
 
 mode = {"stripe": "ok", "search": "ok"}  # or "down". Stripe can also be "lost": it takes the money, but its answer never arrives
+book_name = secrets.token_hex(4)  # another name means: we restarted, and the old book is gone
 charges = {}  # idempotency key -> the payment
 refunds = {}  # idempotency key -> the payment that was given back
 
@@ -25,7 +27,7 @@ def control(stripe: str = "ok", search: str = "ok"):
 
 @app.get("/book")
 def book():
-    return {"charges": list(charges.values()), "refunds": list(refunds.values())}
+    return {"name": book_name, "charges": list(charges.values()), "refunds": list(refunds.values())}
 
 
 async def form(request):
@@ -74,7 +76,8 @@ async def pay(request: Request, idempotency_key: str = Header()):
     await asyncio.sleep(random.uniform(0.5, 1.0))
     # Like Stripe: asking twice with the same key gives the same payment.
     payment = charges.setdefault(idempotency_key, {
-        "id": "pi_" + hashlib.sha256(idempotency_key.encode()).hexdigest()[:24],
+        # With the name of the book: after a new start, purchase 2001 is another purchase than before.
+        "id": "pi_" + hashlib.sha256(f"{book_name} {idempotency_key}".encode()).hexdigest()[:24],
         "purchase": int(data.get("metadata[purchase_id]", 0)),
         "amount": int(data.get("amount", 0)),
         "asked": 0,

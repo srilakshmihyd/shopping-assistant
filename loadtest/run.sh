@@ -59,14 +59,12 @@ run-test() { # how many customers, seconds until all have arrived, seconds that 
 
 chaos() { # the breaking itself is in chaos.py
   in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
+  trap : INT # after Ctrl+C, chaos.py first repairs everything
   customers=$(mktemp)
   run-test 500 60 3600 > "$customers" 2>&1 &
   echo "500 customers are coming. We start in 2 minutes, when they are all shopping."
   sleep 120
   ENTRANCE=$(entrance) CUSTOMERS=500 python3 chaos.py "$@" || true
-  # The customers may go home now. k6 then writes its report.
-  kubectl exec job/k6 -c k6 -- kill -INT 1 || true
-  sleep 20
   echo "What the 500 customers saw, everything together:"
   kubectl logs job/k6 -c k6 --tail=60 | grep -E "http_req_failed|checks_succeeded|step:page|step:pay" || true
   kubectl delete job k6 --ignore-not-found
