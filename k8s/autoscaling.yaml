@@ -1,0 +1,60 @@
+# HPA: how MANY backend pods. More when they are busy, fewer when it is quiet.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: backend
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: backend}
+  minReplicas: 2  # if one fails, the other keeps working
+  maxReplicas: 6  # each uses up to 2 of the database's 25 connections
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        # The goal: 60% of the CPU they reserved. pods = pods x busy% / 60%
+        target: {type: Utilization, averageUtilization: 60}
+---
+# VPA: how BIG a pod should be. "Off" means: only recommend, change nothing.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: backend
+spec:
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: backend}
+  updatePolicy: {updateMode: "Off"}
+---
+# VPA: how BIG a pod should be. "Off" means: only recommend, change nothing.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: website
+spec:
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: website}
+  updatePolicy: {updateMode: "Off"}
+---
+# VPA: how BIG a pod should be. "Off" means: only recommend, change nothing.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: worker
+spec:
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: worker}
+  updatePolicy: {updateMode: "Off"}
+---
+# VPA: how BIG a pod should be. "Off" means: only recommend, change nothing.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: pretend-store
+spec:
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: pretend-store}
+  updatePolicy: {updateMode: "Off"}
+---
+# VPA: how BIG a pod should be. "Off" means: only recommend, change nothing.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: redis
+spec:
+  targetRef: {apiVersion: apps/v1, kind: Deployment, name: redis}
+  updatePolicy: {updateMode: "Off"}

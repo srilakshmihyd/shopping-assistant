@@ -1,5 +1,6 @@
 """The database: PostgreSQL. Money in purchases is stored in cents."""
 
+import socket
 from contextlib import contextmanager
 from functools import cache
 
@@ -108,6 +109,7 @@ def get_pool():
             "password": get_setting("DB_PASSWORD"),
             "sslmode": get_setting("DB_SSLMODE", "require"),  # always encrypted
             "connect_timeout": 10,
+            "application_name": socket.gethostname(),  # the pod's name, so we can see who is connected
             "autocommit": True,
             "row_factory": dict_row,  # each row is a dict, like {"id": 1, "email": ...}
         },

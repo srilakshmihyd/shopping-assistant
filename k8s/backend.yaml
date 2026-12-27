@@ -4,7 +4,9 @@ kind: Deployment
 metadata:
   name: backend
 spec:
-  replicas: 2
+  # No "replicas" here: k8s/autoscaling.yaml decides how many.
+  strategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}  # update one by one, to save database connections
   selector:
     matchLabels: {app: backend}
   template:
