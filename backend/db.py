@@ -1,5 +1,6 @@
 """The database: PostgreSQL. Money in purchases is stored in cents."""
 
+import hashlib
 import socket
 from contextlib import contextmanager
 from functools import cache
@@ -143,7 +144,19 @@ def reading():
 
 
 def create_tables():
+    """Only when TABLES is new or has changed. CREATE INDEX stops all writing to its table
+    for a moment, even if the index exists, so a starting pod would block the customers."""
+    version = hashlib.sha256(TABLES.encode()).hexdigest()
+    is_ready = "SELECT 1 FROM setup WHERE version = %s"
+    with reading() as db:
+        exists = db.execute("SELECT to_regclass('setup') AS name").fetchone()["name"]
+        if exists and db.execute(is_ready, (version,)).fetchone():
+            return
     with database() as db:
         # Several copies may start together. The lock lets them do this one at a time.
         db.execute("SELECT pg_advisory_xact_lock(1)")
+        db.execute("CREATE TABLE IF NOT EXISTS setup (version TEXT PRIMARY KEY)")
+        if db.execute(is_ready, (version,)).fetchone():  # another copy was faster
+            return
         db.execute(TABLES)
+        db.execute("INSERT INTO setup VALUES (%s)", (version,))
