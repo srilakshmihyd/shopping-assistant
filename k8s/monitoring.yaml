@@ -1590,6 +1590,172 @@ data:
          "mode": "multi"
         }
        }
+      },
+      {
+       "id": 30,
+       "type": "row",
+       "title": "THE LINE OF JOBS",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 65,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 31,
+       "type": "timeseries",
+       "title": "Jobs in the line",
+       "description": "Orders and refunds. A short hill is fine. If it keeps growing, we need more workers.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "max(last_over_time(shop_jobs_waiting[30s]))",
+         "legendFormat": "waiting or being done",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 32,
+       "type": "timeseries",
+       "title": "Workers",
+       "description": "From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 66,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "count(kubernetes_io:container_uptime{monitored_resource=\"k8s_container\",namespace_name=\"default\",container_name=\"worker\"})",
+         "legendFormat": "workers",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 33,
+       "type": "timeseries",
+       "title": "Jobs that failed 5 times",
+       "description": "Should stay at 0. Somebody should look at these.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 66,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "max(last_over_time(shop_jobs_failed[30s]))",
+         "legendFormat": "failed",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
       }
      ],
      "editable": true

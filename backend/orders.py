@@ -1,8 +1,10 @@
 """Ordering from the pretend store, and hearing back about deliveries.
 
-After a payment:   1. place_orders   sends the order to the store
+After a payment:   1. place_order    sends the order to the store
                    2. store_webhook  hears "shipped", "delivered", ...
-If it goes wrong:  3. refund_failed_orders gives the money back
+If it goes wrong:  3. refund         gives the money back
+
+1 and 3 are jobs in the line, done by a worker (see jobs.py and worker.py).
 """
 
 import asyncio
@@ -35,11 +37,11 @@ TITLES = {
 }
 
 
-# 1. Placing orders. Runs in the background, so an order is never forgotten:
-#    if the store is offline, we simply try again a few seconds later.
+# 1. Placing orders
 
 
 async def place_orders():
+    """All of them, without the line. Only used when Redis is off."""
     with reading() as db:
         waiting = db.execute("SELECT * FROM purchases WHERE status = 'paid' AND delivery_status IS NULL").fetchall()
         items = get_items(db, [purchase["id"] for purchase in waiting])
@@ -128,6 +130,8 @@ def add_event(db, purchase, number, status, message, place, moment):
         " ORDER BY number DESC LIMIT 1) WHERE id = %s",
         (purchase["id"], purchase["id"]),
     )
+    if status in FAILED:
+        db.jobs.append(("refund", purchase["id"]))
     notify(db, purchase["user_id"], "delivery", f"{TITLES[status]}: {purchase_name(db, purchase['id'])}", "Purchases")
 
 
@@ -135,18 +139,22 @@ def add_event(db, purchase, number, status, message, place, moment):
 
 
 async def refund_failed_orders():
+    """All of them, without the line. Only used when Redis is off."""
     with reading() as db:
         failed = db.execute("SELECT * FROM purchases WHERE status = 'paid' AND delivery_status = ANY(%s)", (list(FAILED),)).fetchall()
     for purchase in failed:
         try:
-            await payments.refund(purchase["payment_id"])
+            await refund(purchase)
         except HTTPException as error:
             print(f"Refund for purchase {purchase['id']} failed, will retry: {error.detail}")
-            continue
-        with database() as db:
-            changed = db.execute(
-                "UPDATE purchases SET status = 'refunded' WHERE id = %s AND status = 'paid'", (purchase["id"],)
-            ).rowcount
-            if changed:
-                text = f"Refunded ${purchase['total'] / 100:,.2f}: {purchase_name(db, purchase['id'])}"
-                notify(db, purchase["user_id"], "payment", text, "Purchases")
+
+
+async def refund(purchase):
+    await payments.refund(purchase["payment_id"])
+    with database() as db:
+        changed = db.execute(
+            "UPDATE purchases SET status = 'refunded' WHERE id = %s AND status = 'paid'", (purchase["id"],)
+        ).rowcount
+        if changed:
+            text = f"Refunded ${purchase['total'] / 100:,.2f}: {purchase_name(db, purchase['id'])}"
+            notify(db, purchase["user_id"], "payment", text, "Purchases")

@@ -1,4 +1,4 @@
-# Redis: passes news between the pods (see backend/events.py).
+# Redis: news between the pods, remembered searches, limits, and the line of jobs.
 # It only holds things we can lose. The truth is in PostgreSQL.
 apiVersion: apps/v1
 kind: Deployment
@@ -15,8 +15,9 @@ spec:
       containers:
         - name: redis
           image: redis:8-alpine
-          # Keep nothing on disk. When memory is full, forget what was used longest ago.
-          args: ["--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru"]
+          # Keep nothing on disk. When memory is full, forget old searches first, but never the
+          # line of jobs: only things with an expiry date may be forgotten (volatile).
+          args: ["--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "volatile-lru"]
           ports:
             - containerPort: 6379
           resources:

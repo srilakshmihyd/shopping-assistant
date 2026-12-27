@@ -229,10 +229,11 @@ async def pay(purchase_id: int, payment: Payment, user=Depends(require_user)):
 def mark_paid(user, purchase, card, payment_id, scenario):
     with database() as db:
         db.execute(
-            # Next, orders.place_orders picks it up and sends it to the store.
+            # Next, a worker sends it to the store.
             "UPDATE purchases SET status = 'paid', card = %s, payment_id = %s, scenario = %s, updated_at = %s WHERE id = %s",
             (card["name"], payment_id, scenario, time.time(), purchase["id"]),
         )
+        db.jobs.append(("order", purchase["id"]))
         text = f"Test payment of ${purchase['total'] / 100:,.2f} complete: {purchase_name(db, purchase['id'])}"
         notify(db, user["id"], "payment", text, "Purchases")
 
