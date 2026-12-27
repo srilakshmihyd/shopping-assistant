@@ -11,7 +11,7 @@ spec:
   scaleTargetRef: {name: backend}
   # New pods can wait 2 minutes for space on a machine. 4 pods can carry a sudden crowd until then.
   minReplicaCount: 4
-  maxReplicaCount: 15  # each uses up to 2 of the database's 100 connections
+  maxReplicaCount: 15  # each uses up to 4 of the database's 100 connections
   pollingInterval: 15
   advanced:
     horizontalPodAutoscalerConfig: {name: backend}

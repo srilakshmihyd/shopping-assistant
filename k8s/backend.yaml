@@ -42,8 +42,8 @@ spec:
           env:
             - {name: REDIS_URL, value: "redis://redis:6379"}
             - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
-            # The database allows 100 connections in total. 15 pods x 2 = 30, so there is room.
-            - {name: DB_POOL_SIZE, value: "2"}
+            # The database allows 100 connections in total. 15 pods x 4 = 60, so the workers have room too.
+            - {name: DB_POOL_SIZE, value: "4"}
             - {name: METRICS_PORT, value: "9100"}
             # Send timings to Cloud Trace in this project (see backend/telemetry.py).
             - {name: TRACE_PROJECT, value: "deplymentagent"}
