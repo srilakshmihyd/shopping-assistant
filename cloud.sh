@@ -125,6 +125,12 @@ cluster-delete() {
 ## flow: draw the machines, the pods, and where the requests went
 flow() { python3 flow.py "$@"; }
 
+## grafana: look at the dashboard (then use Web Preview, port 8080)
+grafana() {
+  echo "Press Web Preview at the top right, then 'Preview on port 8080'. Ctrl+C stops it."
+  kubectl port-forward deployment/grafana 8080:3000
+}
+
 # ---------- Runs the command you typed ----------
 
 command=${1:-help}

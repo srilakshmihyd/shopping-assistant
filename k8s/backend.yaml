@@ -35,6 +35,7 @@ spec:
           image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
           ports:
             - containerPort: 8000
+            - {containerPort: 9100, name: metrics}  # numbers for the dashboard
           # Keys and passwords come from the Secret, never from this file.
           envFrom:
             - secretRef: {name: shop-secrets}
@@ -43,6 +44,7 @@ spec:
             - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
             # The database allows 25 connections in total, so each pod uses at most 2.
             - {name: DB_POOL_SIZE, value: "2"}
+            - {name: METRICS_PORT, value: "9100"}
             # Send timings to Cloud Trace in this project (see backend/telemetry.py).
             - {name: TRACE_PROJECT, value: "deplymentagent"}
           resources:

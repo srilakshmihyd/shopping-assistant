@@ -5,6 +5,7 @@ import re
 import time
 
 from fastapi import HTTPException
+from prometheus_client import Counter
 
 import cache
 import limits
@@ -13,6 +14,7 @@ from db import database, reading
 from notify import notify
 from web import web_client
 
+SEARCHES = Counter("shop_searches", "Searches, and where the answer came from", ["source"])  # for the dashboard
 # The load test points this at a pretend search service instead.
 SERPAPI_URL = get_setting("SERPAPI_URL", "https://serpapi.com/search")
 RESULTS_PER_SOURCE = 8
@@ -118,8 +120,10 @@ async def search_source(name, source, q, budget):
     if ids:
         rows = await asyncio.to_thread(read_products, ids)
         if len(rows) == len(ids):
+            SEARCHES.labels("memory").inc()
             return rows
 
+    SEARCHES.labels("store").inc()
     products = await SOURCES[source](q, budget)
     # Skip items we can't compare or link to.
     good = [p for p in products if p["name"] and p["price"] and (p["link"] or "").startswith("https://")]

@@ -1,0 +1,1485 @@
+# One screen for everything:
+#   the backend's numbers -> Google's managed Prometheus -> Grafana
+# It is not open to the internet. Look at it with: ./cloud.sh grafana
+
+# Collect the backend's numbers every 15 seconds (see backend/metrics.py).
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: backend
+spec:
+  selector:
+    matchLabels: {app: backend}
+  endpoints:
+    - {port: metrics, interval: 15s}
+---
+# Grafana's own identity. It may only look at numbers.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: grafana
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: grafana}
+  template:
+    metadata:
+      labels: {app: grafana}
+    spec:
+      serviceAccountName: grafana
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.3.4
+          ports:
+            - containerPort: 3000
+          env:
+            # Nobody can reach it from outside, so no sign-in is needed. Only looking is allowed.
+            - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "true"}
+            - {name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: "Viewer"}
+            - {name: GF_AUTH_DISABLE_LOGIN_FORM, value: "true"}
+            - {name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: "/dashboards/shop.json"}
+            - {name: GF_PLUGINS_PREINSTALL_DISABLED, value: "true"}
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 3000}
+          volumeMounts:
+            - {name: files, mountPath: /etc/grafana/provisioning/datasources/numbers.yaml, subPath: numbers.yaml}
+            - {name: files, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml}
+            - {name: files, mountPath: /dashboards/shop.json, subPath: shop.json}
+        # Google's helper: lets Grafana read the managed Prometheus.
+        - name: prometheus
+          image: gke.gcr.io/prometheus-engine/frontend:v0.19.4-gke.0
+          args: ["--web.listen-address=:9090", "--query.project-id=deplymentagent"]
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+      volumes:
+        - name: files
+          configMap: {name: grafana-files}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-files
+data:
+  numbers.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Numbers
+        uid: numbers
+        type: prometheus
+        access: proxy
+        url: http://localhost:9090
+        isDefault: true
+        jsonData: {httpMethod: GET, timeInterval: 15s, queryTimeout: 2m, prometheusType: Prometheus, prometheusVersion: 2.40.0}
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - {name: shop, type: file, options: {path: /dashboards}}
+  shop.json: |
+    {
+     "uid": "shop",
+     "title": "Shop",
+     "timezone": "browser",
+     "refresh": "15s",
+     "time": {
+      "from": "now-15m",
+      "to": "now"
+     },
+     "schemaVersion": 39,
+     "panels": [
+      {
+       "id": 1,
+       "type": "stat",
+       "title": "Backend pods",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "decimals": 0,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(up{job=\"backend\"})",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 2,
+       "type": "stat",
+       "title": "Requests a second",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "decimals": 1,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(rate(shop_request_seconds_count[1m]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 3,
+       "type": "stat",
+       "title": "Clicks, p95",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.5
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 4,
+       "type": "stat",
+       "title": "Failures",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "decimals": 2,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.001
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "(sum(rate(shop_request_seconds_count{status=~\"5..\"}[1m])) or vector(0)) / sum(rate(shop_request_seconds_count[1m]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 5,
+       "type": "stat",
+       "title": "Database CPU",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "decimals": 0,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.8
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "max(cloudsql_googleapis_com:database_cpu_utilization{monitored_resource=\"cloudsql_database\"})",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 6,
+       "type": "stat",
+       "title": "Open pages",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "decimals": 0,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(shop_open_pages)",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 7,
+       "type": "timeseries",
+       "title": "How many backend pods?",
+       "description": "Autoscaling adds pods when they are more than 60% busy.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(up{job=\"backend\"})",
+         "legendFormat": "pods",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 8,
+       "type": "timeseries",
+       "title": "How busy is each backend pod?",
+       "description": "Of the 250m it reserved. The line is the autoscaler's goal, 60%.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 4,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000,
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.6
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "rate(process_cpu_seconds_total{job=\"backend\"}[1m]) / 0.25",
+         "legendFormat": "{{pod}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 9,
+       "type": "timeseries",
+       "title": "Requests a second",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 4,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "reqps",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (path) (rate(shop_request_seconds_count[1m]))",
+         "legendFormat": "{{path}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 10,
+       "type": "timeseries",
+       "title": "How long do clicks take?",
+       "description": "Without search and pay, which wait for other companies.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000,
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.5
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.5, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "legendFormat": "middle",
+         "interval": "15s"
+        },
+        {
+         "refId": "B",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "legendFormat": "p95",
+         "interval": "15s"
+        },
+        {
+         "refId": "C",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.99, sum by (le) (rate(shop_request_seconds_bucket{path!~\".*(search|pay)\"}[1m])))",
+         "legendFormat": "p99",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 11,
+       "type": "timeseries",
+       "title": "How long do searches take?",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 12,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000,
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 3
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.5, sum by (le) (rate(shop_request_seconds_bucket{path=\"/api/search\"}[1m])))",
+         "legendFormat": "middle",
+         "interval": "15s"
+        },
+        {
+         "refId": "B",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(shop_request_seconds_bucket{path=\"/api/search\"}[1m])))",
+         "legendFormat": "p95",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 12,
+       "type": "timeseries",
+       "title": "Searches: remembered or asked again?",
+       "description": "memory = from Redis, store = asked SerpApi",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 12,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "reqps",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (source) (rate(shop_searches_total[1m]))",
+         "legendFormat": "{{source}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 13,
+       "type": "timeseries",
+       "title": "Database CPU",
+       "description": "From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000,
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.8
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "max(cloudsql_googleapis_com:database_cpu_utilization{monitored_resource=\"cloudsql_database\"})",
+         "legendFormat": "CPU",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 14,
+       "type": "timeseries",
+       "title": "Database connections",
+       "description": "The line is the limit of our small database.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000,
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "decimals": 0,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 25
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(cloudsql_googleapis_com:database_postgresql_num_backends{monitored_resource=\"cloudsql_database\"})",
+         "legendFormat": "used",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 15,
+       "type": "timeseries",
+       "title": "Requests waiting for a database connection",
+       "description": "Should stay at 0.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(shop_database_waiting)",
+         "legendFormat": "waiting",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 16,
+       "type": "row",
+       "title": "EVERY POD",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 17,
+       "type": "timeseries",
+       "title": "CPU of every pod",
+       "description": "250m is a quarter of a CPU. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 8,
+        "h": 9
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "suffix:m",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (pod_name) (rate(kubernetes_io:container_cpu_core_usage_time{monitored_resource=\"k8s_container\",namespace_name=\"default\"}[3m])) * 1000",
+         "legendFormat": "{{pod_name}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 18,
+       "type": "timeseries",
+       "title": "Memory of every pod",
+       "description": "Each reserved 512 MB. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 29,
+        "w": 8,
+        "h": 9
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "bytes",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (pod_name) (kubernetes_io:container_memory_used_bytes{monitored_resource=\"k8s_container\",namespace_name=\"default\",memory_type=\"non-evictable\"})",
+         "legendFormat": "{{pod_name}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 19,
+       "type": "timeseries",
+       "title": "How many pods of each part?",
+       "description": "From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 29,
+        "w": 8,
+        "h": 9
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "count by (container_name) (kubernetes_io:container_uptime{monitored_resource=\"k8s_container\",namespace_name=\"default\"})",
+         "legendFormat": "{{container_name}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 20,
+       "type": "row",
+       "title": "MACHINES",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 21,
+       "type": "timeseries",
+       "title": "How many machines?",
+       "description": "Google adds and removes them. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 6,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "count(kubernetes_io:node_cpu_total_cores{monitored_resource=\"k8s_node\"})",
+         "legendFormat": "machines",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 22,
+       "type": "timeseries",
+       "title": "How busy is each machine?",
+       "description": "Your pods and Google's helpers together. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 6,
+        "y": 39,
+        "w": 6,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (node_name) (rate(kubernetes_io:node_cpu_core_usage_time{monitored_resource=\"k8s_node\"}[3m])) / sum by (node_name) (kubernetes_io:node_cpu_total_cores{monitored_resource=\"k8s_node\"})",
+         "legendFormat": "{{node_name}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 23,
+       "type": "timeseries",
+       "title": "Pods on each machine",
+       "description": "Only your own. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 39,
+        "w": 6,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "count by (metadata_system_node_name) (kubernetes_io:container_uptime{monitored_resource=\"k8s_container\",namespace_name=\"default\"})",
+         "legendFormat": "{{metadata_system_node_name}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 24,
+       "type": "timeseries",
+       "title": "Restarts (crashes)",
+       "description": "Should stay at 0. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 18,
+        "y": 39,
+        "w": 6,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (container_name) (increase(kubernetes_io:container_restart_count{monitored_resource=\"k8s_container\",namespace_name=\"default\"}[5m]))",
+         "legendFormat": "{{container_name}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 25,
+       "type": "row",
+       "title": "LOAD BALANCER",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 26,
+       "type": "timeseries",
+       "title": "Requests from the internet",
+       "description": "200 = fine, 400 = the visitor's mistake, 500 = our mistake. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "reqps",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (response_code_class) (rate(loadbalancing_googleapis_com:https_request_count{monitored_resource=\"https_lb_rule\"}[3m]))",
+         "legendFormat": "{{response_code_class}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 27,
+       "type": "timeseries",
+       "title": "How long visitors really wait, p95",
+       "description": "With the way through the internet. Searches and open pages are in here too. From Google. It arrives a few minutes late.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "ms",
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(loadbalancing_googleapis_com:https_total_latencies_bucket{monitored_resource=\"https_lb_rule\"}[3m])))",
+         "legendFormat": "p95",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      }
+     ],
+     "editable": true
+    }

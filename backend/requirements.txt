@@ -9,3 +9,4 @@ opentelemetry-instrumentation-httpx==0.67b2
 opentelemetry-instrumentation-psycopg==0.67b2
 opentelemetry-sdk==1.46.2
 redis==8.2.1
+prometheus-client==0.27.0
