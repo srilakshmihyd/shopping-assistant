@@ -53,15 +53,44 @@ spec:
             - {name: files, mountPath: /etc/grafana/provisioning/datasources/numbers.yaml, subPath: numbers.yaml}
             - {name: files, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml}
             - {name: files, mountPath: /dashboards/shop.json, subPath: shop.json}
-        # Google's helper: lets Grafana read the managed Prometheus.
-        - name: prometheus
-          image: gke.gcr.io/prometheus-engine/frontend:v0.19.4-gke.0
-          args: ["--web.listen-address=:9090", "--query.project-id=deplymentagent"]
-          resources:
-            requests: {cpu: 250m, memory: 512Mi}
       volumes:
         - name: files
           configMap: {name: grafana-files}
+---
+# Google's helper: lets Grafana and KEDA read the managed Prometheus.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      serviceAccountName: grafana
+      containers:
+        - name: prometheus
+          image: gke.gcr.io/prometheus-engine/frontend:v0.19.4-gke.0
+          args: ["--web.listen-address=:9090", "--query.project-id=deplymentagent"]
+          ports:
+            - containerPort: 9090
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: 9090}
+---
+# A fixed name inside the cluster: http://prometheus:9090
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+spec:
+  selector: {app: prometheus}
+  ports:
+    - port: 9090
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -75,7 +104,7 @@ data:
         uid: numbers
         type: prometheus
         access: proxy
-        url: http://localhost:9090
+        url: http://prometheus:9090
         isDefault: true
         jsonData: {httpMethod: GET, timeInterval: 15s, queryTimeout: 2m, prometheusType: Prometheus, prometheusVersion: 2.40.0}
   dashboards.yaml: |

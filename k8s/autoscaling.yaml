@@ -1,19 +1,49 @@
-# HPA: how MANY pods. More when they are busy, fewer when it is quiet.
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+# KEDA: how many BACKEND pods. It looks at two things, and the one that asks for more pods wins.
+# (Install KEDA first: ./cloud.sh keda-install)
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
 metadata:
   name: backend
+  annotations:
+    # Take over from the simple autoscaler that we had before.
+    scaledobject.keda.sh/transfer-hpa-ownership: "true"
 spec:
-  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: backend}
-  minReplicas: 2  # if one fails, the other keeps working
-  maxReplicas: 15  # 2,100 customers need about 11. Each uses up to 2 of the database's 100 connections
-  metrics:
-    - type: Resource
-      resource:
-        name: cpu
-        # The goal: 60% of the CPU they reserved. pods = pods x busy% / 60%
-        target: {type: Utilization, averageUtilization: 60}
+  scaleTargetRef: {name: backend}
+  minReplicaCount: 2   # if one fails, the other keeps working
+  maxReplicaCount: 15  # each uses up to 2 of the database's 100 connections
+  pollingInterval: 15
+  advanced:
+    horizontalPodAutoscalerConfig: {name: backend}
+  triggers:
+    # Requests rise before the CPU does, so this one reacts first.
+    # Our test: 78 requests a second needed 11 pods, so about 7 for each.
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.default:9090
+        query: sum(rate(shop_request_seconds_count[1m]))
+        threshold: "7"
+    - type: cpu
+      metricType: Utilization
+      metadata: {value: "60"}
 ---
+# KEDA: how many WORKERS. One for every 20 jobs in the line.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker
+spec:
+  scaleTargetRef: {name: worker}
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  pollingInterval: 10
+  triggers:
+    - type: redis-streams
+      metadata: {address: "redis.default:6379", stream: "jobs:shop", streamLength: "20"}
+    # The same line during a load test, which uses the test database.
+    - type: redis-streams
+      metadata: {address: "redis.default:6379", stream: "jobs:shop_test", streamLength: "20"}
+---
+# HPA, the simple autoscaler: how many WEBSITE pods, by CPU.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

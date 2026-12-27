@@ -5,7 +5,7 @@ kind: Deployment
 metadata:
   name: worker
 spec:
-  replicas: 1
+  # No "replicas" here: k8s/autoscaling.yaml decides how many.
   selector:
     matchLabels: {app: worker}
   template:

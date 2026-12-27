@@ -131,6 +131,39 @@ grafana() {
   kubectl port-forward deployment/grafana 8080:3000
 }
 
+## keda-install: install KEDA, which adds pods by requests and by waiting jobs (once per cluster)
+keda-install() {
+  helm repo add kedacore https://kedacore.github.io/charts
+  helm repo update kedacore
+  helm upgrade --install keda kedacore/keda --version 2.21.2 --namespace keda --create-namespace --wait --timeout 15m
+  kubectl get pods -n keda
+}
+
+## night: switch everything off to save money. Data, link and passwords stay
+night() {
+  if kubectl get deployment outside >/dev/null 2>&1; then ./loadtest/run.sh stop; fi
+  # Tell KEDA to keep its pods at 0, or it would start them again.
+  kubectl annotate scaledobject --all autoscaling.keda.sh/paused-replicas=0 --overwrite
+  kubectl scale deployment --all --replicas=0
+  db-off || echo "The database may need a few more minutes to stop. That is fine."
+}
+
+## morning: switch everything on again
+morning() {
+  db-on || true
+  until [ "$(gcloud sql instances describe "$DB" --format='value(state)')" = RUNNABLE ]; do
+    echo "Waiting for the database..."; sleep 15
+  done
+  cluster-connect
+  kubectl annotate scaledobject --all autoscaling.keda.sh/paused-replicas-
+  kubectl scale deployment website backend --replicas=2
+  kubectl scale deployment worker pretend-store redis grafana prometheus --replicas=1
+  for part in redis backend website worker pretend-store; do
+    kubectl rollout status "deployment/$part" --timeout=10m
+  done
+  echo "Good morning! Your shop is open."
+}
+
 # ---------- Runs the command you typed ----------
 
 command=${1:-help}
