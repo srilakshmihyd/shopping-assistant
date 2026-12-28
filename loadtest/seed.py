@@ -28,8 +28,8 @@ with database() as db:
         [(f"load-{p}", f"Pretend product {p}", 10 + p, now, now + 1e9) for p in range(PRODUCTS)],
     )
     many(
-        "INSERT INTO users (email, password_hash, settings, stripe_customer) VALUES (%s, 'none', %s, 'cus_pretend')",
-        [(f"user{u}@example.com", settings) for u in range(1, USERS + 1)],
+        "INSERT INTO users (email, password_hash, settings, stripe_customer) VALUES (%s, 'none', %s, %s)",
+        [(f"user{u}@example.com", settings, f"cus_{u}") for u in range(1, USERS + 1)],
     )
     everyone = range(1, USERS + 1)
     many("INSERT INTO sessions VALUES (%s, %s, %s)", [(hash_token(f"load-{u}"), u, now + 1e6) for u in everyone])

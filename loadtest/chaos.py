@@ -476,7 +476,7 @@ def audit():
     ours = python_in("backend", """
 import db, jobs, json
 with db.reading() as d:
-    rows = d.execute("SELECT id, status, total, payment_id, delivery_status FROM purchases WHERE payment_id IS NOT NULL OR status IN ('waiting', 'paying', 'rejected', 'store')").fetchall()
+    rows = d.execute("SELECT id, status, total, payment_id, delivery_status, updated_at FROM purchases WHERE payment_id IS NOT NULL OR status IN ('waiting', 'paying', 'rejected', 'store')").fetchall()
     told = d.execute("SELECT COUNT(*) AS n FROM notifications WHERE text LIKE 'Test payment%'").fetchone()['n']
 print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line()), 'given_up': jobs.how_many('failed-' + jobs.line())}))""")
     book = outside("/book")
@@ -494,7 +494,8 @@ print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line
         "Money taken, but the purchase is not paid": sum(
             purchases.get(number, {}).get("status") not in ("paid", "refunded") and any(c["id"] not in given_back for c in all_) for number, all_ in charged.items()),
         "Wrong amount taken": sum(c["amount"] != purchases[n]["total"] for n, all_ in charged.items() if n in purchases for c in all_),
-        "Marked as paid, but no money came": sum(row["payment_id"] not in booked for row in paid),
+        # Payments from before the cash book was opened can't be in it.
+        "Marked as paid, but no money came": sum(row["payment_id"] not in booked and row["updated_at"] > book["opened"] + 5 for row in paid),
         "Paid, but the store never got the order": sum(row["status"] == "paid" and not row["delivery_status"] for row in paid),
         "Payments that hang in the middle": sum(row["status"] == "paying" for row in ours["rows"]),
         "Payment messages missing or doubled": abs(ours["told"] - len(paid)),

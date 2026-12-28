@@ -133,5 +133,18 @@ async def charge(user, purchase, card_id):
     return payment["id"]
 
 
+async def find_payment(customer, purchase_id, since):
+    """Did Stripe take the money for this purchase? Its payment id, or None."""
+    params = {"customer": customer, "created[gte]": int(since) - 300, "limit": 100}
+    while True:
+        page = await ask_stripe("GET", "/payment_intents", params=params)
+        for payment in page["data"]:
+            if payment["status"] == "succeeded" and payment["metadata"].get("purchase_id") == str(purchase_id):
+                return payment["id"]
+        if not page.get("has_more"):
+            return None
+        params["starting_after"] = page["data"][-1]["id"]
+
+
 async def refund(payment_id):
     await ask_stripe("POST", "/refunds", {"payment_intent": payment_id}, idempotency_key=f"refund-{payment_id}")

@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import random
 import secrets
+import time
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
@@ -14,6 +15,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 app = FastAPI()
 
 mode = {"stripe": "ok", "search": "ok"}  # or "down". Stripe can also be "lost": it takes the money, but its answer never arrives
+opened = time.time()
 book_name = secrets.token_hex(4)  # another name means: we restarted, and the old book is gone
 charges = {}  # idempotency key -> the payment
 refunds = {}  # idempotency key -> the payment that was given back
@@ -27,7 +29,7 @@ def control(stripe: str = "ok", search: str = "ok"):
 
 @app.get("/book")
 def book():
-    return {"name": book_name, "charges": list(charges.values()), "refunds": list(refunds.values())}
+    return {"name": book_name, "opened": opened, "charges": list(charges.values()), "refunds": list(refunds.values())}
 
 
 async def form(request):
@@ -80,12 +82,20 @@ async def pay(request: Request, idempotency_key: str = Header()):
         "id": "pi_" + hashlib.sha256(f"{book_name} {idempotency_key}".encode()).hexdigest()[:24],
         "purchase": int(data.get("metadata[purchase_id]", 0)),
         "amount": int(data.get("amount", 0)),
+        "customer": data.get("customer"),
         "asked": 0,
     })
     payment["asked"] += 1
     if mode["stripe"] == "lost":
         return Response(headers={"Content-Length": "99"})  # promises an answer, and then the line goes dead
     return {"id": payment["id"], "status": "succeeded"}
+
+
+@app.get("/v1/payment_intents")
+def payments(customer: str):
+    fail_if_down("stripe")
+    mine = [c for c in charges.values() if c["customer"] == customer]
+    return {"data": [{"id": c["id"], "status": "succeeded", "metadata": {"purchase_id": str(c["purchase"])}} for c in mine]}
 
 
 @app.post("/v1/refunds")

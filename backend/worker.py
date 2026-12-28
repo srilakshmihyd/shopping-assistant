@@ -15,7 +15,7 @@ import jobs
 from config import get_setting
 from db import create_tables, database, reading
 from orders import FAILED, place_order, place_orders, refund, refund_failed_orders
-from purchases import get_items
+from purchases import finish_unclear_payments, get_items
 from stores import recheck
 
 AT_ONCE = 5  # a job mostly waits for the store or Stripe, so one worker can do several
@@ -136,7 +136,7 @@ async def free_stuck_payments():
 
 async def make_rounds():
     while not stopping.is_set():
-        for job in (find_forgotten_jobs, without_the_line, check_watchlist, free_stuck_payments):
+        for job in (find_forgotten_jobs, without_the_line, check_watchlist, finish_unclear_payments, free_stuck_payments):
             try:
                 await job()
             except Exception as error:

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 import payments
 from accounts import require_user
+from config import get_setting
 from db import database, reading
 from notify import notify
 from stores import find_product, public_product
@@ -212,6 +213,8 @@ async def pay(purchase_id: int, payment: Payment, user=Depends(require_user)):
     purchase = await asyncio.to_thread(change_status, user, purchase_id, "waiting", "paying")
     try:
         await asyncio.to_thread(check_limits, user, purchase)
+        # From here on, money may be taken. If we never hear the answer, a worker asks Stripe again.
+        await asyncio.to_thread(note_question, purchase_id, card, payment.scenario)
         payment_id = await payments.charge(user, purchase, payment.card_id)
     except payments.CardDeclined as error:
         # A clear "no": the next try is a new attempt.
@@ -219,20 +222,31 @@ async def pay(purchase_id: int, payment: Payment, user=Depends(require_user)):
         raise HTTPException(402, str(error))
     except BaseException:
         # We can't be sure what happened: keep the attempt number, so that
-        # trying again can never charge twice.
+        # trying again can never charge twice. See finish_unclear_payments.
         await asyncio.to_thread(back_to_waiting, purchase_id, next_attempt=0)
         raise
     await asyncio.to_thread(mark_paid, user, purchase, card, payment_id, payment.scenario)
     return {}
 
 
-def mark_paid(user, purchase, card, payment_id, scenario):
+def note_question(purchase_id, card, scenario):
     with database() as db:
         db.execute(
-            # Next, a worker sends it to the store.
-            "UPDATE purchases SET status = 'paid', card = %s, payment_id = %s, scenario = %s, updated_at = %s WHERE id = %s",
-            (card["name"], payment_id, scenario, time.time(), purchase["id"]),
+            "UPDATE purchases SET asked_stripe_at = %s, card = %s, scenario = %s WHERE id = %s",
+            (time.time(), card["name"], scenario, purchase_id),
         )
+
+
+def mark_paid(user, purchase, card, payment_id, scenario):
+    with database() as db:
+        changed = db.execute(
+            # Next, a worker sends it to the store.
+            "UPDATE purchases SET status = 'paid', card = %s, payment_id = %s, scenario = %s, updated_at = %s, asked_stripe_at = NULL"
+            " WHERE id = %s AND status IN ('waiting', 'paying')",
+            (card["name"], payment_id, scenario, time.time(), purchase["id"]),
+        ).rowcount
+        if not changed:  # a worker was faster
+            return
         db.jobs.append(("order", purchase["id"]))
         text = f"Test payment of ${purchase['total'] / 100:,.2f} complete: {purchase_name(db, purchase['id'])}"
         notify(db, user["id"], "payment", text, "Purchases")
@@ -240,7 +254,53 @@ def mark_paid(user, purchase, card, payment_id, scenario):
 
 def back_to_waiting(purchase_id, next_attempt):
     with database() as db:
-        db.execute("UPDATE purchases SET status = 'waiting', attempt = attempt + %s WHERE id = %s", (next_attempt, purchase_id))
+        db.execute(
+            # After a clear "no" (next_attempt = 1), there is nothing left to find out.
+            "UPDATE purchases SET status = 'waiting', attempt = attempt + %s,"
+            " asked_stripe_at = CASE WHEN %s = 0 THEN asked_stripe_at END WHERE id = %s AND status = 'paying'",
+            (next_attempt, next_attempt, purchase_id),
+        )
+
+
+def unclear_payments():
+    """Asked Stripe more than a minute ago, and still no answer. By then, no question is on its way any more."""
+    old = time.time() - float(get_setting("UNCLEAR_AFTER_SECONDS", 60))
+    with reading() as db:
+        return db.execute(
+            "SELECT purchases.*, stripe_customer FROM purchases JOIN users ON users.id = user_id"
+            " WHERE asked_stripe_at < %s ORDER BY asked_stripe_at LIMIT 50",
+            (old,),
+        ).fetchall()
+
+
+async def finish_unclear_payments():
+    """The connection broke, or our pod crashed, while Stripe was taking the money. The customer
+    may be gone. So we ask Stripe what happened, and nobody pays for nothing."""
+    for purchase in await asyncio.to_thread(unclear_payments):
+        try:
+            payment_id = await payments.find_payment(purchase["stripe_customer"], purchase["id"], purchase["asked_stripe_at"])
+            if payment_id and purchase["status"] in ("rejected", "store"):
+                await payments.refund(payment_id)  # the customer has changed their mind since
+        except HTTPException as error:
+            print(f"Stripe did not tell us about purchase {purchase['id']}, will ask again: {error.detail}", flush=True)
+            continue
+        await asyncio.to_thread(finish_payment, purchase, payment_id)
+
+
+def finish_payment(purchase, payment_id):
+    if payment_id and purchase["status"] in ("waiting", "paying"):
+        mark_paid({"id": purchase["user_id"]}, purchase, {"name": purchase["card"]}, payment_id, purchase["scenario"])
+        return
+    with database() as db:
+        # Only if nothing has happened since we looked. Otherwise we look again in the next round.
+        same = " WHERE id = %s AND status = %s AND asked_stripe_at = %s"
+        this = (purchase["id"], purchase["status"], purchase["asked_stripe_at"])
+        if payment_id:
+            if db.execute("UPDATE purchases SET status = 'refunded', payment_id = %s, asked_stripe_at = NULL" + same, (payment_id, *this)).rowcount:
+                text = f"Refunded ${purchase['total'] / 100:,.2f}: {purchase_name(db, purchase['id'])}"
+                notify(db, purchase["user_id"], "payment", text, "Purchases")
+        else:
+            db.execute("UPDATE purchases SET asked_stripe_at = NULL, status = CASE status WHEN 'paying' THEN 'waiting' ELSE status END" + same, this)
 
 
 def check_limits(user, purchase):

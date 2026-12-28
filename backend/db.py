@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS purchases (
     delivery_status TEXT,            -- NULL until the store has the order
     tracking_number TEXT
 );
+-- When we last asked Stripe for this money, while we don't know the answer yet. NULL: all is clear.
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS asked_stripe_at DOUBLE PRECISION;
 CREATE TABLE IF NOT EXISTS delivery_events (
     purchase_id INTEGER NOT NULL REFERENCES purchases(id),
     number INTEGER NOT NULL,
