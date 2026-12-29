@@ -21,12 +21,14 @@ import telemetry
 from accounts import find_user, require_user
 from db import create_tables, database, reading
 from limits import limit_searches
+from memory import create_checkpoint_tables
 from stores import find_product
 
 
 @asynccontextmanager
 async def lifespan(app):
     create_tables()
+    create_checkpoint_tables()
     metrics.start()
     listening = asyncio.create_task(events.listen_forever())
     yield

@@ -48,7 +48,7 @@ def bucket():
 # 1. Receive (backend)
 
 
-def receive(user_id, chat_id, files):
+def receive(user_id, chat_id, dispute_id, files):
     """files is a list of (name, open file). False if this chat's last files are still being checked."""
     stored = []
     for name, file in files:
@@ -62,8 +62,8 @@ def receive(user_id, chat_id, files):
         if is_checking(db, chat_id):
             return False
         db.execute(
-            "INSERT INTO uploads (user_id, chat_id, files, status, next_try_at, created_at) VALUES (%s, %s, %s, 'waiting', %s, %s)",
-            (user_id, chat_id, json.dumps(stored), now, now),
+            "INSERT INTO uploads (user_id, chat_id, dispute_id, files, status, next_try_at, created_at) VALUES (%s, %s, %s, %s, 'waiting', %s, %s)",
+            (user_id, chat_id, dispute_id, json.dumps(stored), now, now),
         )
         add_message(db, chat_id, "user", "📎 " + ", ".join(file["name"] for file in stored))
         add_message(db, chat_id, "assistant", f"Thank you. I'm checking {several}. This can take a minute or two.")
@@ -128,11 +128,13 @@ def download(place):
 
 
 def find_payment(upload):
-    """The payment this chat is about, as the customer's own payment."""
+    """The payment that these files are about, as the customer's own payment."""
     with reading() as db:
-        chat = db.execute("SELECT facts FROM chats WHERE id = %s", (upload["chat_id"],)).fetchone()
-        order = json.loads(chat["facts"]).get("order")
-        payment = db.execute("SELECT id, total, updated_at FROM purchases WHERE id = %s AND user_id = %s", (order, upload["user_id"])).fetchone()
+        payment = db.execute(
+            "SELECT purchases.id, total, purchases.updated_at FROM disputes JOIN purchases ON purchases.id = purchase_id"
+            " WHERE disputes.id = %s AND purchases.user_id = %s",
+            (upload["dispute_id"], upload["user_id"]),
+        ).fetchone()
         if not payment:
             return None
         return {

@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent / "backend"))
-import chat  # noqa: E402
+import agent  # noqa: E402
 import model  # noqa: E402
 from policy_answer import DONT_KNOW, answer_question  # noqa: E402
 
@@ -40,10 +40,10 @@ async def take(gold, busy):
         start = time.time()
         row = {**gold, "clear": None, "rules": [], "sources": []}
         try:
-            understood = await chat.understand({"messages": []}, gold["question"])
+            understood = await agent.understand({"messages": []}, gold["question"])
             row["as"] = understood.kind
             if understood.kind == "not_allowed":
-                row["got"] = chat.NOT_ALLOWED
+                row["got"] = agent.NOT_ALLOWED
             else:
                 # In the chat, a customer's complaint may start a dispute. Here we always want the rule.
                 row["clear"] = understood.question or gold["question"]

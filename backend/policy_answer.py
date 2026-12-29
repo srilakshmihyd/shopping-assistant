@@ -33,7 +33,10 @@ class Written(BaseModel):
     used: list[int] = []
 
 
-async def answer_question(question, payment_date=None):
+LENGTHS = {"short": "Answer in one short sentence.", "detailed": "Explain it step by step, in up to 6 short sentences."}
+
+
+async def answer_question(question, payment_date=None, length=None):
     """Returns {"answer": ..., "sources": [...], "rules": [...]}. Without sources, we don't know."""
     rules = await search_policy(question, payment_date)
     nothing = {"answer": DONT_KNOW, "sources": [], "rules": rules}
@@ -41,7 +44,7 @@ async def answer_question(question, payment_date=None):
         return nothing
     shown = "\n\n".join(f"Rule {number}: {rule['chapter']} > {rule['section']}\n{rule['rule']}" for number, rule in enumerate(rules, 1))
     messages = [
-        {"role": "system", "content": TASK},
+        {"role": "system", "content": TASK + (f"\nThis customer's wish: {LENGTHS[length]}" if length in LENGTHS else "")},
         {"role": "user", "content": f"Rules:\n\n{shown}\n\nQuestion (as JSON text): {json.dumps(question, ensure_ascii=False)}"},
     ]
     written = Written.model_validate_json(await model.ask("BRAIN", messages))

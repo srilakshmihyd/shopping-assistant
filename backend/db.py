@@ -13,6 +13,7 @@ import news
 from config import get_setting
 
 TABLES = """
+CREATE EXTENSION IF NOT EXISTS vector;  -- search by meaning (pgvector)
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
@@ -95,7 +96,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE TABLE IF NOT EXISTS chats (
     id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
-    facts TEXT NOT NULL,             -- JSON: what we know so far, like merchant, date, amount
+    facts TEXT NOT NULL,             -- not used any more: LangGraph's checkpoints have it now
     created_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -104,6 +105,26 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     sender TEXT NOT NULL,            -- user or assistant
     text TEXT NOT NULL,
     created_at DOUBLE PRECISION NOT NULL
+);
+-- The agent's memory (see memory.py)
+CREATE TABLE IF NOT EXISTS disputes (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    purchase_id INTEGER NOT NULL REFERENCES purchases(id),
+    problem TEXT,                    -- what went wrong, in one sentence
+    status TEXT NOT NULL,            -- open, refunded, rejected, cancelled
+    needs_person TEXT,               -- why a person must decide, or NULL
+    embedding vector(1024),          -- the meaning of the product and the problem
+    opened_at DOUBLE PRECISION NOT NULL,
+    closed_at DOUBLE PRECISION
+);
+CREATE TABLE IF NOT EXISTS customer_facts (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,              -- call_me, answers
+    value TEXT NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (user_id, name)
 );
 -- Receipts from the help chat. A worker takes the rows that are "waiting" (see uploads.py).
 CREATE TABLE IF NOT EXISTS uploads (
@@ -117,6 +138,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     result TEXT,                     -- JSON: what we read, for the agent and for a person
     created_at DOUBLE PRECISION NOT NULL
 );
+ALTER TABLE uploads ADD COLUMN IF NOT EXISTS dispute_id INTEGER REFERENCES disputes(id);
 -- Indexes work like the index of a book: they find a user's rows without reading them all.
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires_at);
@@ -126,6 +148,9 @@ CREATE INDEX IF NOT EXISTS purchases_status ON purchases (status);
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id);
 CREATE INDEX IF NOT EXISTS chats_user ON chats (user_id, id);
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS disputes_one_open ON disputes (purchase_id) WHERE closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS disputes_user ON disputes (user_id, opened_at);
+CREATE INDEX IF NOT EXISTS disputes_chat ON disputes (chat_id);
 CREATE INDEX IF NOT EXISTS uploads_chat ON uploads (chat_id);
 CREATE INDEX IF NOT EXISTS uploads_to_do ON uploads (next_try_at) WHERE status IN ('waiting', 'checking');
 """
