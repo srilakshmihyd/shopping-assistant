@@ -1,9 +1,9 @@
 # Google Cloud Build runs this on every push to GitHub:
-#   1. build and save the three images   2. update the live site
+#   1. build and save the images   2. update the live site
 # $SHORT_SHA is the commit's short name, so each version gets its own images.
 
 steps:
-  # "waitFor: ['-']" means "don't wait for the others": all three build at once.
+  # "waitFor: ['-']" means "don't wait for the others": they all build at once.
   - id: backend
     name: gcr.io/cloud-builders/docker
     entrypoint: bash
@@ -22,7 +22,16 @@ steps:
     args: ['-c', 'docker build -t ${_IMAGES}/website:$SHORT_SHA frontend && docker push ${_IMAGES}/website:$SHORT_SHA']
     waitFor: ['-']
 
-  # Runs only if all three images worked. If not, the live site stays as it is.
+  # The inside of the locked room that opens customers' files (runs in the "sandbox" cluster).
+  # Every build also downloads the newest list of known malware.
+  - id: evidence
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args: ['-c', 'docker build -t ${_IMAGES}/evidence:$SHORT_SHA sandbox && docker push ${_IMAGES}/evidence:$SHORT_SHA']
+    waitFor: ['-']
+    allowFailure: true  # the shop doesn't use it yet, so it must not stop the shop's update
+
+  # Runs only if the shop's three images worked. If not, the live site stays as it is.
   - id: update-live-site
     name: gcr.io/google.com/cloudsdktool/google-cloud-cli
     entrypoint: bash
