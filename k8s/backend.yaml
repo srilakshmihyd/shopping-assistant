@@ -45,6 +45,7 @@ spec:
             # The database allows 100 connections in total. 15 pods x 4 = 60, so the workers have room too.
             - {name: DB_POOL_SIZE, value: "4"}
             - {name: METRICS_PORT, value: "9100"}
+            - {name: TOOLS_URL, value: "http://tools:8002/mcp"}  # the agent's tools (k8s/tools.yaml)
             - {name: EVIDENCE_BUCKET, value: "deplymentagent-evidence"}  # receipts (./cloud.sh evidence-storage)
             # Send timings to Cloud Trace in this project (see backend/telemetry.py).
             - {name: TRACE_PROJECT, value: "deplymentagent"}

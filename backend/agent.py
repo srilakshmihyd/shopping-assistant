@@ -1,7 +1,8 @@
 """The help agent, as a LangGraph graph.
 
-   load → understand → one of these: refuse, greet, rules, past, tell, forget, collect → find_payment
-                                                                          (nothing missing)
+   load → understand → one of these: refuse, greet, research, tell, forget, collect → find_payment
+                                                                       (nothing missing)
+"research" is a graph of its own, where the model chooses tools until it has the answer (research.py).
 
 "understand" is the only place where the model chooses the way. The graph decides which ways exist.
 After every message, LangGraph saves "facts" and "problem" as a checkpoint. That is the short-term
@@ -10,18 +11,19 @@ memory: with the next message, or on another pod, the agent goes on from there.
 
 import asyncio
 import re
-from datetime import date, datetime, timezone
+from datetime import date
 from functools import cache
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
+from langgraph.channels import UntrackedValue
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 import memory
 import model
+import research
+import tools_client
 import uploads
-from agent_tools import check_transaction
-from policy_answer import answer_question
 
 NOT_ALLOWED = "Sorry, that's not allowed. I can only help you with your own payments."
 NEXT = "Now please add your receipt with the 📎 button: up to 4 files (JPG, PNG or PDF), 10 MB each."
@@ -33,14 +35,15 @@ QUESTIONS = {"merchant": "the merchant's name", "date": "the date of the payment
 
 
 class State(TypedDict, total=False):
-    # New with every message
-    user_id: int
-    chat_id: int
-    said: str
-    history: list
-    about: dict  # the long-term memory
-    form: dict  # what the model understood
-    reply: str
+    # New with every message. "Untracked" means: not in the checkpoint. The messages are already in
+    # the table chat_messages, and copies of them would make the checkpoints big.
+    user_id: Annotated[int, UntrackedValue]
+    chat_id: Annotated[int, UntrackedValue]
+    said: Annotated[str, UntrackedValue]
+    history: Annotated[list, UntrackedValue]
+    about: Annotated[dict, UntrackedValue]  # the long-term memory
+    form: Annotated[dict, UntrackedValue]  # what the model understood
+    reply: Annotated[str, UntrackedValue]
     # Kept from message to message, in the checkpoint
     facts: dict
     problem: str | None
@@ -77,7 +80,8 @@ kind:
 - "other": greetings, thanks, wishes about how you answer, and messages without any meaning
 
 "question": the message as one clear, complete English question for searching our rules. Fill it in whenever the customer
-asks something or tells what went wrong, also for the kind "payment". Use null when they only give details, or only want to start.
+asks something or tells what went wrong, also for the kinds "payment" and "past". Use null when they only give details, only want to start,
+or only say how you should call them or how you should answer.
 - Correct the spelling and explain slang: "its 650 bucks who checks that" -> "Who decides about a dispute of a $650 payment?"
 - Make a question of a complaint: "it broke after a day wtf" -> "My product broke after one day. Can I get a refund?"
 - Use the earlier messages to fill in words such as "it" or "that".
@@ -135,8 +139,10 @@ def choose(state):
     form = state["form"]
     if form["kind"] == "payment":
         gives_details = any(form[name] is not None for name in ("merchant", "amount", "order"))
-        return "rules" if form["question"] and not gives_details else "collect"
-    return {"not_allowed": "refuse", "other": "greet", "question": "rules", "past": "past", "memory": "tell", "forget": "forget"}[form["kind"]]
+        return "research" if form["question"] and not gives_details else "collect"
+    if form["kind"] == "question" and not form["question"]:  # like "call me Sam": nothing to look up
+        return "greet"
+    return {"not_allowed": "refuse", "other": "greet", "question": "research", "past": "research", "memory": "tell", "forget": "forget"}[form["kind"]]
 
 
 async def refuse(state):
@@ -150,23 +156,18 @@ async def greet(state):
     return {"reply": f"Hi {name}! {OTHER}" if name else OTHER}
 
 
-async def rules(state):
+async def look_up(state):
     form = state["form"]
     dispute = await asyncio.to_thread(memory.open_dispute_of_chat, state["user_id"], state["chat_id"])
     # The rules of the day of the payment, if we know it.
     day = form["date"] or state["facts"].get("date")
-    result = await answer_question(form["question"] or state["said"], day, state["about"].get("answers"))
-    if not result["sources"]:
-        return {"reply": result["answer"]}
-    text = f"{result['answer']}\n\nFrom our rules: {'; '.join(result['sources'])}"
-    return {"reply": text if dispute else f"{text}\n\n{HOW_TO_START}"}
-
-
-async def past(state):
-    found = await memory.past_disputes(state["user_id"], state["form"]["question"] or state["said"])
-    if not found:
-        return {"reply": f"You have no earlier disputes with us. {HOW_TO_START}"}
-    return {"reply": "This is what I remember:\n" + "\n".join(f"• {describe_dispute(dispute)}" for dispute in found)}
+    found = await research.find_answer(state["user_id"], state["chat_id"], form["question"] or state["said"], state["said"], day, state["about"].get("answers"))
+    text = found["answer"] if found["known"] or form["kind"] != "past" else "I can't find that in your disputes."
+    if found["sources"]:
+        text += f"\n\nFrom our rules: {'; '.join(found['sources'])}"
+    if found["known"] and form["kind"] != "past" and not dispute:
+        text += f"\n\n{HOW_TO_START}"
+    return {"reply": text}
 
 
 async def tell(state):
@@ -175,6 +176,9 @@ async def tell(state):
         lines.append(f"• I call you {about['call_me']}")
     if "answers" in about:
         lines.append(f"• {memory.STYLES[about['answers']]}")
+    summary = await asyncio.to_thread(memory.summary_of, state["user_id"])
+    if summary:
+        lines.append(f"• {summary}")
     if not lines:
         return {"reply": "I don't remember anything about you, except your payments and disputes. You can ask me about them."}
     return {"reply": "I remember this about you:\n" + "\n".join(lines) + "\nI also know your payments and disputes. Say \"forget it\" and I forget the list above."}
@@ -182,7 +186,7 @@ async def tell(state):
 
 async def forget(state):
     await asyncio.to_thread(memory.forget, state["user_id"])
-    return {"about": {}, "reply": "Done, I forgot your name and how you like your answers. We must keep your payments and disputes."}
+    return {"about": {}, "reply": "Done, I forgot the list. We must keep the records of your payments and disputes."}
 
 
 async def collect(state):
@@ -198,8 +202,9 @@ async def collect(state):
 async def find_payment(state):
     facts, user_id = dict(state["facts"]), state["user_id"]
     choices = facts.pop("choices", [])
-    # check_transaction only looks at this customer's own payments.
-    result = await check_transaction(user_id, facts["merchant"], facts["date"], facts["amount"])
+    # This tool only looks at the customer's own payments.
+    values = {name: facts[name] for name in QUESTIONS}
+    (result,) = await tools_client.use_tools(user_id, state["chat_id"], [("check_transaction", values)])
     matches = result.get("matches", [])
     if state["form"]["order"] in choices:
         matches = [match for match in matches if match["order"] == state["form"]["order"]]
@@ -232,19 +237,6 @@ def describe(match):
     return f"{match['order']}, {match['date']}, ${match['amount']:,.2f}, {names}"
 
 
-def describe_dispute(dispute):
-    day = lambda moment: datetime.fromtimestamp(moment, timezone.utc).strftime("%b %d, %Y").replace(" 0", " ")
-    names = ", ".join(item["name"][:60] for item in dispute["items"])
-    text = f"{day(dispute['opened_at'])}: order {dispute['purchase_id']}, {names}, ${dispute['total'] / 100:,.2f}."
-    if dispute["problem"]:
-        text += f" Problem: {dispute['problem'].rstrip('.')}."
-    if dispute["payment_status"] == "refunded":
-        return text + " It was refunded."
-    if dispute["closed_at"]:
-        return text + f" It was {dispute['status']} on {day(dispute['closed_at'])}."
-    return text + (" It is open, and a person will decide." if dispute["needs_person"] else " It is still open.")
-
-
 # The graph
 
 
@@ -253,7 +245,7 @@ def graph():
     steps = StateGraph(State)
     steps.add_node("load", load)
     steps.add_node("understand", read_message)
-    ways = {"refuse": refuse, "greet": greet, "rules": rules, "past": past, "tell": tell, "forget": forget}
+    ways = {"refuse": refuse, "greet": greet, "research": look_up, "tell": tell, "forget": forget}
     for name, step in ways.items():
         steps.add_node(name, step)
         steps.add_edge(name, END)

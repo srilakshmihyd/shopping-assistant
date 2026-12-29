@@ -160,11 +160,24 @@ morning() {
   cluster-connect
   kubectl annotate scaledobject --all autoscaling.keda.sh/paused-replicas-
   kubectl scale deployment website backend --replicas=2
-  kubectl scale deployment worker pretend-store redis grafana prometheus --replicas=1
-  for part in redis backend website worker pretend-store; do
+  kubectl scale deployment worker pretend-store redis grafana prometheus tools --replicas=1
+  for part in redis tools backend website worker pretend-store; do
     kubectl rollout status "deployment/$part" --timeout=10m
   done
   echo "Good morning! Your shop is open."
+}
+
+# ---------- The help agent ----------
+
+## tools-key: make the secret key that signs the passes for the agent's tools (once)
+tools-key() {
+  if [ -n "$(kubectl get secret shop-secrets -o jsonpath='{.data.TOOLS_KEY}')" ]; then
+    echo "There is already a key. Nothing was changed."
+    return
+  fi
+  key=$(openssl rand -hex 32)
+  kubectl patch secret shop-secrets --type merge -p "{\"stringData\":{\"TOOLS_KEY\":\"$key\"}}"
+  echo "Made. Nobody needs to see it. New pods read it when they start."
 }
 
 # ---------- Receipts: private storage, and the cluster with the locked rooms ----------

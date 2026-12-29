@@ -16,6 +16,7 @@ from limits import DAY, HOUR, MINUTE, allow, stop
 
 router = APIRouter(prefix="/api")
 
+MOST_SECONDS = 45  # for one answer. Nobody waits longer than that in a chat
 HELLO = "Hi! Is something wrong with a payment? Tell me the merchant, the date and the amount."
 
 
@@ -45,7 +46,11 @@ async def send_message(message: Message, user=Depends(require_user)):
 
     chat = await asyncio.to_thread(find_chat, user["id"]) or await asyncio.to_thread(new_chat, user["id"])
     try:
-        text = await agent.reply_to(user["id"], chat["id"], chat["messages"], message.text)
+        async with asyncio.timeout(MOST_SECONDS):
+            text = await agent.reply_to(user["id"], chat["id"], chat["messages"], message.text)
+    except TimeoutError:
+        print("Chat: too slow", flush=True)
+        raise HTTPException(504, "This takes too long just now. Please send your message again in a minute.")
     except Exception as error:  # a model or the database didn't answer, or not in the right form
         # The message is not saved, so sending it again is a new try.
         print(f"Chat: {type(error).__name__}", flush=True)

@@ -44,6 +44,7 @@ async def search_policy(question, payment_date=None):
             best.setdefault((piece["file"], piece["chapter"], piece["section"]), (score, piece))
     return [
         {
+            "id": piece["id"],
             "source": f"{piece['title']}, version {piece['version']}, page {piece['page']}",
             "file": piece["file"],
             "chapter": piece["chapter"],

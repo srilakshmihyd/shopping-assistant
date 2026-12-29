@@ -7,6 +7,8 @@ the models ourselves, we only change the settings BRAIN_URL and QWEN_URL.
 import asyncio
 import random
 
+import httpx
+
 from config import get_setting
 from web import web_client
 
@@ -22,36 +24,65 @@ class ModelError(Exception):
     """The model gave no useful answer. The customer can try again."""
 
 
+def message_of(response):
+    return (response.json().get("choices") or [{}])[0].get("message") or {}
+
+
 def is_empty(response):
-    return response.status_code == 200 and not (response.json().get("choices") or [{}])[0].get("message", {}).get("content")
+    return response.status_code == 200 and not (message_of(response).get("content") or message_of(response).get("tool_calls"))
+
+
+def is_provider_problem(response):
+    """The request is fine, but one company couldn't handle it. The next try often goes to another one."""
+    return response.status_code == 400 and "provider_name" in response.text
+
+
+async def post(which, path, body, waits=(1, 3, 9)):
+    """Every call to a model goes through here. If it fails for a moment, we wait and try again."""
+    async with web_client(timeout=60) as client:
+        for wait in (*waits, None):
+            try:
+                response = await client.post(
+                    get_setting(f"{which}_URL", "https://openrouter.ai/api/v1") + path,
+                    headers={"Authorization": f"Bearer {get_setting('OPENROUTER_API_KEY', '')}"},
+                    json={"model": get_setting(f"{which}_MODEL", MODELS[which]), **body},
+                )
+            except httpx.TransportError:  # no connection, or no answer in time
+                if wait is None:
+                    raise
+            else:
+                busy = response.status_code in (408, 429) or response.status_code >= 500
+                # Or it only thought and said nothing, or the company behind OpenRouter failed.
+                strange = is_provider_problem(response) or (path == "/chat/completions" and is_empty(response))
+                if wait is None or not (busy or strange):
+                    response.raise_for_status()
+                    return response
+            # The random part stops everybody from coming back at the same moment.
+            await asyncio.sleep(wait + random.random())
+
+
+async def send(which, body):
+    return message_of(await post(which, "/chat/completions", {"temperature": 0, **body}))
 
 
 async def ask(which, messages, max_tokens=4000):
     """Returns the part of the model's answer between { and }, as text."""
     try:
-        async with web_client(timeout=60) as client:
-            for wait in (1, 3, 9, None):
-                response = await client.post(
-                    get_setting(f"{which}_URL", "https://openrouter.ai/api/v1") + "/chat/completions",
-                    headers={"Authorization": f"Bearer {get_setting('OPENROUTER_API_KEY', '')}"},
-                    json={
-                        "model": get_setting(f"{which}_MODEL", MODELS[which]),
-                        "messages": messages,
-                        "temperature": 0,
-                        "max_tokens": max_tokens,
-                    },
-                )
-                if wait is None or not (response.status_code in (429, 502, 503) or is_empty(response)):
-                    break
-                # Too busy, or it only thought and said nothing. The random part stops everybody
-                # from coming back at the same moment.
-                await asyncio.sleep(wait + random.random())
-        response.raise_for_status()
-        answer = response.json()["choices"][0]["message"]["content"]
+        answer = (await send(which, {"messages": messages, "max_tokens": max_tokens}))["content"]
         # Models like to put ```json around their answer.
         return answer[answer.index("{") : answer.rindex("}") + 1]
     except Exception as error:
         raise ModelError(f"{which} did not answer: {type(error).__name__}") from error
+
+
+async def ask_with_tools(which, messages, tools, max_tokens=4000):
+    """Returns the model's message: either with "tool_calls", or with its answer in "content"."""
+    try:
+        message = await send(which, {"messages": messages, "max_tokens": max_tokens, **({"tools": tools} if tools else {})})
+    except Exception as error:
+        raise ModelError(f"{which} did not answer: {type(error).__name__} {getattr(getattr(error, 'response', None), 'status_code', '')}") from error
+    # Its own thoughts go back to it in the next round, so it doesn't lose the thread.
+    return {"role": "assistant", **{name: message[name] for name in ("content", "tool_calls", "reasoning_details") if message.get(name)}}
 
 
 DIMENSIONS = 1024  # numbers per text. This model can give 4096, but the first 1024 say almost as much
@@ -60,13 +91,7 @@ DIMENSIONS = 1024  # numbers per text. This model can give 4096, but the first 1
 async def embed(texts):
     """One list of numbers per text. Texts with a similar meaning get similar numbers."""
     try:
-        async with web_client(timeout=60) as client:
-            response = await client.post(
-                get_setting("EMBED_URL", "https://openrouter.ai/api/v1") + "/embeddings",
-                headers={"Authorization": f"Bearer {get_setting('OPENROUTER_API_KEY', '')}"},
-                json={"model": get_setting("EMBED_MODEL", MODELS["EMBED"]), "input": texts},
-            )
-        response.raise_for_status()
+        response = await post("EMBED", "/embeddings", {"input": texts}, waits=(0.5, 2))
         rows = sorted(response.json()["data"], key=lambda row: row["index"])
         assert len(rows) == len(texts)
         return [shorten(row["embedding"]) for row in rows]
@@ -83,17 +108,7 @@ def shorten(numbers):
 async def rerank(question, texts):
     """One score per text, from 0 (doesn't answer the question) to 1 (answers it)."""
     try:
-        async with web_client(timeout=20) as client:
-            for wait in (1, 3, None):
-                response = await client.post(
-                    get_setting("RERANK_URL", "https://openrouter.ai/api/v1") + "/rerank",
-                    headers={"Authorization": f"Bearer {get_setting('OPENROUTER_API_KEY', '')}"},
-                    json={"model": get_setting("RERANK_MODEL", MODELS["RERANK"]), "query": question, "documents": texts},
-                )
-                if wait is None or response.status_code not in (429, 502, 503):
-                    break
-                await asyncio.sleep(wait + random.random())
-        response.raise_for_status()
+        response = await post("RERANK", "/rerank", {"query": question, "documents": texts}, waits=(0.5, 2))
         scores = {row["index"]: row["relevance_score"] for row in response.json()["results"]}
         return [scores[number] for number in range(len(texts))]
     except Exception as error:

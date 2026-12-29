@@ -1,14 +1,18 @@
 """What the agent remembers. All of it is in our Postgres, in separate tables.
 
    short-term   where we are in this chat: merchant, date, amount...   LangGraph's checkpoints
-   episodic     what happened before: this customer's disputes         table "disputes", with vectors
-   long-term    lasting facts, like a short style of answers           table "customer_facts"
+   episodic     the disputes of the last 90 days, start to end         table "disputes", with vectors
+   long-term    lasting facts, and a summary of everything older       tables "customer_facts", "customer_summaries"
+
+cleanup.py moves old episodes into the summary, and deletes what is too old.
 
 Every question to the database has the customer's id from the login. The model can't change it.
 """
 
 import asyncio
+import json
 import time
+from datetime import date
 from functools import cache
 
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -127,7 +131,7 @@ def find_disputes(user_id, numbers, most):
         # A customer has only a few disputes, so Postgres compares them all. That is exact, and needs no vector index.
         rows = db.execute(
             "SELECT disputes.*, purchases.total, purchases.status AS payment_status FROM disputes JOIN purchases ON purchases.id = purchase_id"
-            " WHERE disputes.user_id = %s ORDER BY embedding <=> %s::vector NULLS LAST, opened_at DESC LIMIT %s",
+            " WHERE disputes.user_id = %s AND summarized_at IS NULL ORDER BY embedding <=> %s::vector NULLS LAST, opened_at DESC LIMIT %s",
             (user_id, numbers, most),
         ).fetchall()
         items = get_items(db, [row["purchase_id"] for row in rows])
@@ -158,6 +162,50 @@ def remember(user_id, facts):
 
 
 def forget(user_id):
-    """The facts, not the disputes: like purchases, we must keep those."""
+    """The facts and the summary, not the disputes: like purchases, we must keep those."""
     with database() as db:
+        db.execute("DELETE FROM customer_summaries WHERE user_id = %s", (user_id,))
         db.execute("DELETE FROM customer_facts WHERE user_id = %s", (user_id,))
+
+
+# Long-term: the summary of disputes that are older than 90 days
+
+MOST_PRODUCTS = 8
+
+
+def add_to_summary(db, user_id, disputes, now):
+    """Written by our code, not by a model: only counts, days and products. No opinions about the customer.
+    It is only for talking. Decisions never use it."""
+    old = db.execute("SELECT * FROM customer_summaries WHERE user_id = %s FOR UPDATE", (user_id,)).fetchone()
+    results = json.loads(old["results"]) if old else {}
+    products = json.loads(old["products"]) if old else []
+    items = get_items(db, [dispute["purchase_id"] for dispute in disputes])
+    for dispute in disputes:
+        results[dispute["status"]] = results.get(dispute["status"], 0) + 1
+        for item in items[dispute["purchase_id"]]:
+            name = item["name"][:40]
+            products = [other for other in products if other != name] + [name]
+    days = [date.fromtimestamp(dispute["opened_at"]) for dispute in disputes]
+    if old:
+        days += [old["first_day"], old["last_day"]]
+    db.execute(
+        "INSERT INTO customer_summaries VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET results = excluded.results,"
+        " products = excluded.products, first_day = excluded.first_day, last_day = excluded.last_day, updated_at = excluded.updated_at",
+        (user_id, json.dumps(results), json.dumps(products[-MOST_PRODUCTS:]), min(days), max(days), now),
+    )
+
+
+def summary_of(user_id):
+    """One or two sentences, or None."""
+    with reading() as db:
+        row = db.execute("SELECT * FROM customer_summaries WHERE user_id = %s", (user_id,)).fetchone()
+    if not row:
+        return None
+    results = json.loads(row["results"])
+    number = sum(results.values())
+    first, last = row["first_day"].strftime("%B %Y"), row["last_day"].strftime("%B %Y")
+    ended = ", ".join(f"{count} {status}" for status, count in results.items())
+    return (
+        f"{number} older dispute{'s' if number > 1 else ''}, {first if first == last else f'{first} to {last}'}: {ended}."
+        f" Products: {', '.join(json.loads(row['products']))}."
+    )

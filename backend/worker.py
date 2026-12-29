@@ -13,6 +13,7 @@ import redis.asyncio
 
 import jobs
 import uploads
+from cleanup import clean_up_if_due
 from config import get_setting
 from db import create_tables, database, reading
 from orders import FAILED, place_order, place_orders, refund, refund_failed_orders
@@ -147,6 +148,10 @@ async def check_watchlist():
     await recheck(due["id"])
 
 
+async def clean_up():
+    await asyncio.to_thread(clean_up_if_due)
+
+
 async def free_stuck_payments():
     """If a backend stopped in the middle of a payment, let the user try again.
     The same attempt number means Stripe will not charge twice."""
@@ -156,7 +161,7 @@ async def free_stuck_payments():
 
 async def make_rounds():
     while not stopping.is_set():
-        for job in (find_forgotten_jobs, without_the_line, check_watchlist, finish_unclear_payments, free_stuck_payments):
+        for job in (find_forgotten_jobs, without_the_line, check_watchlist, finish_unclear_payments, free_stuck_payments, clean_up):
             try:
                 await job()
             except Exception as error:

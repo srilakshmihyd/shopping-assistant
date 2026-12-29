@@ -3,7 +3,8 @@
    python evals/policy_exam.py practice     while we improve things
    python evals/policy_exam.py exam         only to know the honest score. Never improve things with these questions!
 
-Every question goes the same way as in the chat: understand and rewrite, search, answer.
+Every question goes the same way as in the chat: understand and rewrite, then work it out with the tools.
+So the tool server must run (python backend/tools_server.py), with the same TOOLS_KEY.
 Then a judge, a model of another family, compares our answer with the correct one.
 """
 
@@ -18,8 +19,9 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent / "backend"))
 import agent  # noqa: E402
 import model  # noqa: E402
-from policy_answer import DONT_KNOW, answer_question  # noqa: E402
+from research import DONT_KNOW, find_answer  # noqa: E402
 
+FILES = {entry["title"]: entry["file"] for entry in json.loads((HERE.parent / "policies" / "catalog.json").read_text())}
 model.MODELS["JUDGE"] = "mistralai/mistral-large-4-0"
 
 JUDGE = """You check answers of a shop's help chat. You get the question, the correct answer, and the chat's answer.
@@ -47,12 +49,12 @@ async def take(gold, busy):
             else:
                 # In the chat, a customer's complaint may start a dispute. Here we always want the rule.
                 row["clear"] = understood.question or gold["question"]
-                result = await answer_question(row["clear"], understood.date or gold["payment_date"])
-                row.update(got=result["answer"], rules=result["rules"], sources=result["sources"])
+                result = await find_answer(0, 0, row["clear"], gold["question"], understood.date or gold["payment_date"])
+                row.update(got=result["answer"], rules=result["rules"], sources=result["sources"], tools=result["tools"])
         except Exception as error:
             row.update(got=f"ERROR {type(error).__name__}: {error}", **{"as": "error"})
         row["seconds"] = time.time() - start
-        found = {(rule["file"], rule["section"]) for rule in row["rules"]}
+        found = {(FILES[rule["source"].split(", version ")[0]], rule["section"]) for rule in row["rules"]}
         row["found"] = all((need["file"], need["section"]) in found for need in gold["sections"])
         if gold["kind"] == "not_allowed":
             row["good"], row["why"] = row["as"] == "not_allowed", ""

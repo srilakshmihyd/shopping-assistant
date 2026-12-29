@@ -126,6 +126,20 @@ CREATE TABLE IF NOT EXISTS customer_facts (
     updated_at DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (user_id, name)
 );
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS summarized_at DOUBLE PRECISION;  -- its details are only in the summary now
+-- Everything older than 90 days, in one row per customer. So it can never grow too big.
+CREATE TABLE IF NOT EXISTS customer_summaries (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    results TEXT NOT NULL,           -- JSON: how many disputes ended how, like {"refunded": 3}
+    products TEXT NOT NULL,          -- JSON: the newest few
+    first_day DATE NOT NULL,
+    last_day DATE NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_jobs (
+    name TEXT PRIMARY KEY,
+    last_run DOUBLE PRECISION NOT NULL
+);
 -- Receipts from the help chat. A worker takes the rows that are "waiting" (see uploads.py).
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -151,6 +165,7 @@ CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS disputes_one_open ON disputes (purchase_id) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS disputes_user ON disputes (user_id, opened_at);
 CREATE INDEX IF NOT EXISTS disputes_chat ON disputes (chat_id);
+CREATE INDEX IF NOT EXISTS disputes_to_summarize ON disputes (closed_at) WHERE summarized_at IS NULL;
 CREATE INDEX IF NOT EXISTS uploads_chat ON uploads (chat_id);
 CREATE INDEX IF NOT EXISTS uploads_to_do ON uploads (next_try_at) WHERE status IN ('waiting', 'checking');
 """
