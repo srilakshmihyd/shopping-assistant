@@ -355,8 +355,9 @@ class AnswerLost(Scenario):
     def repair(self): outside("/control", "POST")
 
     def check_after(self):
-        second = pay(1906, self.again)
-        found = [(second == 200 and times_charged(self.again) == 1, f"the customer who tries again is charged {times_charged(self.again)} time")]
+        pay(1906, self.again)  # 200, or 409 when a worker has already found out that it is paid
+        status, times = status_of(1906, self.again), times_charged(self.again)
+        found = [(status == "paid" and times == 1, f"the customer who tries again is charged {times} time. The shop says: {status}")]
         for _ in range(15):  # does the shop find out by itself?
             if status_of(1907, self.leaves) == "paid":
                 break
