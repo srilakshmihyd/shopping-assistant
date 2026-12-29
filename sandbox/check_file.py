@@ -1,11 +1,12 @@
-"""Runs INSIDE the OpenShell box: opens one uploaded file and prints what is safe to use.
+"""Runs INSIDE the OpenShell box: opens the files of one upload and prints what is safe to use.
 
-   1. scan      look for known malware, before anything opens the file
+   1. scan      look for known malware, before anything opens the files
    2. open      only real JPG, PNG and PDF files
    3. clean up  turn it upright, limit the size, and make a gray copy for OCR
    4. OCR       read the text
 
-It prints JSON: {"pages": [{"text": ..., "image": ...}]} or {"rejected": "malware"}.
+It prints JSON: {"files": [...]}, and for each file {"pages": [{"text": ..., "image": ...}]}
+or {"rejected": "malware"}.
 The image is painted again from the pixels, so nothing hidden in the old file comes along.
 If the scanner itself fails, this program crashes on purpose: an unscanned file is never opened.
 """
@@ -29,12 +30,15 @@ class Rejected(Exception):
     pass
 
 
-def scan(path):
-    code = subprocess.run(["clamscan", "--no-summary", path], stdout=subprocess.DEVNULL, timeout=150).returncode
-    if code == 1:
-        raise Rejected("malware")
-    if code != 0:
-        raise RuntimeError(f"The malware scanner failed with code {code}.")
+def scan(paths):
+    """Returns the files with malware. All at once, because the scanner needs long to load its list."""
+    done = subprocess.run(["clamscan", "--no-summary", *paths], capture_output=True, text=True, timeout=200)
+    lines = done.stdout.splitlines()
+    infected = {path for path in paths if any(line.startswith(f"{path}: ") and line.endswith(" FOUND") for line in lines)}
+    # "Not reported" is not good enough: the scanner must say OK for every other file.
+    if done.returncode not in (0, 1) or any(f"{path}: OK" not in lines for path in paths if path not in infected):
+        raise RuntimeError(f"The malware scanner failed with code {done.returncode}.")
+    return infected
 
 
 def open_pages(path):
@@ -83,7 +87,6 @@ def to_bytes(photo, kind):
 
 
 def check(path):
-    scan(path)
     try:
         photos = [clean(page) for page in open_pages(path)]
     except Rejected:
@@ -95,8 +98,18 @@ def check(path):
     return [{"text": read_text(photo), "image": base64.b64encode(to_bytes(photo, "JPEG")).decode()} for photo in photos]
 
 
+def main(paths):
+    infected = scan(paths)
+    results = []
+    for path in paths:
+        try:
+            if path in infected:
+                raise Rejected("malware")
+            results.append({"pages": check(path)})
+        except Rejected as reason:  # the other files can still be fine
+            results.append({"rejected": str(reason)})
+    print(json.dumps({"files": results}))
+
+
 if __name__ == "__main__":
-    try:
-        print(json.dumps({"pages": check(sys.argv[1])}))
-    except Rejected as reason:
-        print(json.dumps({"rejected": str(reason)}))
+    main(sys.argv[1:])

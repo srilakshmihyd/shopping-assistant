@@ -226,3 +226,22 @@ summary { width: fit-content; padding-block: 6px; font-weight: 600; cursor: poin
 .events li { padding: 8px 0 8px 16px; border-left: 3px solid var(--yellow); }
 .events .muted { display: block; }
 
+
+/* Help chat. It sits above the search field of the Shopping page. */
+.help-button { position: fixed; right: 20px; bottom: 108px; z-index: 3; min-height: 48px; border-radius: 24px; box-shadow: 0 6px 20px #0003; }
+.help { position: fixed; right: 20px; bottom: 20px; z-index: 4; display: flex; flex-direction: column; width: 380px; height: min(560px, calc(100vh - 40px)); border: 1.5px solid var(--ink); border-radius: 16px; background: #fff; box-shadow: 0 12px 40px #0004; overflow: hidden; }
+.help header { display: flex; align-items: center; gap: 8px; padding: 10px 8px 10px 18px; background: var(--yellow); }
+.help header h2 { flex: 1; }
+.help header button { border: 0; background: none; font-size: 15px; }
+.help header button:hover:enabled { background: #ffda70; }
+.help header .help-close { width: 44px; padding: 0; font-size: 26px; }
+.help-messages { flex: 1; display: flex; flex-direction: column; align-items: start; gap: 10px; padding: 16px; overflow-y: auto; }
+.help-message { max-width: 85%; padding: 10px 14px; border-radius: 16px 16px 16px 4px; background: var(--soft); white-space: pre-line; overflow-wrap: anywhere; }
+.help-message.user { align-self: end; border-radius: 16px 16px 4px 16px; background: var(--ink); color: #fff; }
+.help form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+.help form input { flex: 1; }
+
+@media (max-width: 860px) {
+  .help-button { right: 16px; bottom: 156px; }
+  .help { inset: auto 8px 76px; width: auto; height: min(560px, calc(100dvh - 92px)); }
+}

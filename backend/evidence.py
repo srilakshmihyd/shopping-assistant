@@ -1,15 +1,14 @@
 """The agent's tool for reading evidence, like a photo of a receipt.
 
-   1. open_in_box   a locked OpenShell box scans, opens and cleans the file, and reads the text
+   1. open_in_box   a locked OpenShell box scans, opens and cleans the files, and reads the text
    2. ask_qwen      Qwen looks at the clean image and finds the merchant, date and total
    3. find_orders   looks for text that tries to give our AI orders (prompt injection)
 
-We never open the original file here. The box has no keys and no internet, so Qwen is called from here.
+We never open the original files here. The box has no keys and no internet, so Qwen is called from here.
 """
 
 import asyncio
 import json
-import random
 import re
 import unicodedata
 import uuid
@@ -21,11 +20,12 @@ from openshell._proto.openshell_pb2 import SandboxSpec, SandboxTemplate
 from openshell._proto.sandbox_pb2 import FilesystemPolicy, LandlockPolicy, SandboxPolicy
 from pydantic import BaseModel, Field, ValidationError
 
+import model
 from config import get_setting
-from web import web_client
 
-MAX_BYTES = 10 * 1024 * 1024
-PART = 1024 * 1024  # a big file goes into the box in parts
+MAX_FILES = 4  # in one upload
+MAX_BYTES = 10 * 1024 * 1024  # each
+PART = 512 * 1024  # a big file goes into the box in parts: OpenShell takes less than 1 MB at once
 SPACE = "default"  # OpenShell keeps its boxes in "workspaces"
 
 
@@ -33,14 +33,23 @@ class EvidenceError(Exception):
     """Something on our side failed. The customer did nothing wrong and can try again."""
 
 
-async def read_evidence(data):
-    """data is the uploaded file, as bytes.
+async def read_evidence(files):
+    """files are the uploaded files of one customer, each as bytes. Returns one answer per file, in the same order.
 
     "facts" may go to the model that decides. "suspicious_text" may not: it is only for a person."""
-    if len(data) > MAX_BYTES:
-        return {"rejected": "too_big"}
-    # OpenShell's library blocks while it waits, so it works in a thread.
-    result = await asyncio.to_thread(open_in_box, data)
+    if not 1 <= len(files) <= MAX_FILES:
+        raise ValueError(f"Between 1 and {MAX_FILES} files, not {len(files)}.")
+    answers = [{"rejected": "too_big"} if len(data) > MAX_BYTES else {"rejected": "unreadable"} if not data else None for data in files]
+    good = [number for number, answer in enumerate(answers) if answer is None]
+    if good:
+        # OpenShell's library blocks while it waits, so it works in a thread.
+        results = await asyncio.to_thread(open_in_box, [files[number] for number in good])
+        for number, answer in zip(good, await asyncio.gather(*[explain(result) for result in results])):
+            answers[number] = answer
+    return answers
+
+
+async def explain(result):
     if result.rejected:
         return {"rejected": result.rejected}
     layout = await ask_qwen(result.pages)
@@ -60,11 +69,15 @@ class Page(BaseModel):
     image: str = Field(max_length=8_000_000, pattern=r"^[A-Za-z0-9+/]+=*$")
 
 
+class FileResult(BaseModel):
+    rejected: str | None = Field(None, pattern=r"^[a-z_]{1,30}$")
+    pages: list[Page] = Field([], max_length=5)
+
+
 class BoxResult(BaseModel):
     """What the box may answer. A bad file could take over the box, so we check its answer too."""
 
-    rejected: str | None = Field(None, pattern=r"^[a-z_]{1,30}$")
-    pages: list[Page] = Field([], max_length=5)
+    files: list[FileResult]
 
 
 def connect():
@@ -93,25 +106,27 @@ def box_rules():
     )
 
 
-def open_in_box(data):
-    """A new box for every file. It is deleted at the end, also when something fails."""
+def open_in_box(files):
+    """A new box for every upload. It is deleted at the end, also when something fails."""
     name = "receipt-" + uuid.uuid4().hex[:10]
+    paths = [f"/tmp/upload-{number}" for number in range(len(files))]
     try:
         with closing(connect()) as client:
             try:
                 client.create(workspace=SPACE, name=name, spec=box_rules())
                 client.wait_ready(name, workspace=SPACE, timeout_seconds=180)
-                for start in range(0, len(data), PART):
-                    run(client, name, ["sh", "-c", "cat >> /tmp/upload"], stdin=data[start : start + PART], timeout_seconds=30)
-                answer = run(client, name, ["/usr/local/bin/python", "-I", "/app/check_file.py", "/tmp/upload"], timeout_seconds=240)
+                for path, data in zip(paths, files):
+                    for start in range(0, len(data), PART):
+                        run(client, name, ["sh", "-c", f"cat >> {path}"], stdin=data[start : start + PART], timeout_seconds=30)
+                answer = run(client, name, ["/usr/local/bin/python", "-I", "/app/check_file.py", *paths], timeout_seconds=300)
             finally:
                 client.delete(name, workspace=SPACE, allow_missing=True)
-        result = BoxResult.model_validate_json(answer)
+        results = BoxResult.model_validate_json(answer).files
     except Exception as error:
         raise EvidenceError(f"The box failed: {type(error).__name__}") from error
-    if not result.rejected and not result.pages:
-        raise EvidenceError("The box gave no answer.")
-    return result
+    if len(results) != len(files) or any(not result.rejected and not result.pages for result in results):
+        raise EvidenceError("The box did not answer for every file.")
+    return results
 
 
 def run(client, name, command, **options):
@@ -157,31 +172,10 @@ async def ask_qwen(pages):
     content = [{"type": "text", "text": "OCR text:\n" + json.dumps([page.text for page in pages])}]
     content += [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{page.image}"}} for page in pages]
     try:
-        async with web_client(timeout=60) as client:
-            for wait in (1, 3, 9, None):
-                response = await client.post(
-                    # vLLM understands the same kind of request, so later we only change these settings.
-                    get_setting("QWEN_URL", "https://openrouter.ai/api/v1") + "/chat/completions",
-                    headers={"Authorization": f"Bearer {get_setting('OPENROUTER_API_KEY', '')}"},
-                    json={
-                        "model": get_setting("QWEN_MODEL", "qwen/qwen3-vl-8b-instruct"),
-                        "messages": [{"role": "system", "content": QUESTION}, {"role": "user", "content": content}],
-                        "temperature": 0,
-                        "max_tokens": 4000,
-                    },
-                )
-                if wait is None or response.status_code not in (429, 502, 503):
-                    break
-                # Too busy. The random part stops all workers from coming back at the same moment.
-                await asyncio.sleep(wait + random.random())
-        response.raise_for_status()
-        answer = response.json()["choices"][0]["message"]["content"]
-        # Models like to put ```json around their answer.
-        return Layout.model_validate_json(answer[answer.index("{") : answer.rindex("}") + 1])
-    except ValidationError as error:
-        raise EvidenceError("Qwen's answer did not have the right form.") from error
-    except Exception as error:
-        raise EvidenceError(f"Qwen did not answer: {type(error).__name__}") from error
+        answer = await model.ask("QWEN", [{"role": "system", "content": QUESTION}, {"role": "user", "content": content}])
+        return Layout.model_validate_json(answer)
+    except (model.ModelError, ValidationError) as error:
+        raise EvidenceError(f"Qwen gave no useful answer: {error if isinstance(error, model.ModelError) else 'wrong form'}") from error
 
 
 # 3. Prompt injection

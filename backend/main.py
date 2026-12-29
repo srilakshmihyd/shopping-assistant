@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import accounts
+import chat
 import events
 import metrics
 import orders
@@ -37,6 +38,7 @@ app.include_router(accounts.router)
 app.include_router(purchases.router)
 app.include_router(orders.router)
 app.include_router(events.router)
+app.include_router(chat.router)
 telemetry.start(app)
 app.add_middleware(metrics.Measure)
 

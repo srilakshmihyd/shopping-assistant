@@ -91,6 +91,20 @@ CREATE TABLE IF NOT EXISTS notifications (
     page TEXT NOT NULL,
     created_at DOUBLE PRECISION NOT NULL
 );
+-- The help chat. A customer can have several chats; the newest one is open.
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    facts TEXT NOT NULL,             -- JSON: what we know so far, like merchant, date, amount
+    created_at DOUBLE PRECISION NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    sender TEXT NOT NULL,            -- user or assistant
+    text TEXT NOT NULL,
+    created_at DOUBLE PRECISION NOT NULL
+);
 -- Indexes work like the index of a book: they find a user's rows without reading them all.
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires_at);
@@ -98,6 +112,8 @@ CREATE INDEX IF NOT EXISTS watchlist_product ON watchlist (product_id);
 CREATE INDEX IF NOT EXISTS purchases_user ON purchases (user_id, updated_at);
 CREATE INDEX IF NOT EXISTS purchases_status ON purchases (status);
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id);
+CREATE INDEX IF NOT EXISTS chats_user ON chats (user_id, id);
+CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
 """
 
 

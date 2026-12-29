@@ -6,6 +6,7 @@ import Purchases from './pages/Purchases.jsx'
 import Settings from './pages/Settings.jsx'
 import Cart from './pages/Cart.jsx'
 import SignIn, { SignInDialog } from './pages/SignIn.jsx'
+import HelpChat from './components/HelpChat.jsx'
 
 const PAGES = ['Shopping', 'Watchlist', 'Cart', 'Purchases', 'Settings']
 
@@ -182,6 +183,8 @@ export default function App() {
           />
         )}
       </main>
+
+      <HelpChat {...{ user, withAccount }} />
 
       {signInFor && !user && (
         <SignInDialog

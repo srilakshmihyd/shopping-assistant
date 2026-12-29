@@ -1,4 +1,4 @@
-# The locked box that opens uploaded files. OpenShell starts a new one for every file.
+# The locked box that opens uploaded files. OpenShell starts a new one for every upload.
 FROM python:3.12-slim
 
 # The malware scanner and the text reader
