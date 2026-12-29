@@ -11,6 +11,7 @@ import time
 import redis
 import redis.asyncio
 
+import cases
 import jobs
 import uploads
 from cleanup import clean_up_if_due
@@ -35,6 +36,9 @@ def look_up(number):
 
 
 async def do(kind, number):
+    if kind == "dispute":
+        await cases.pay(number)
+        return
     purchase, items = await asyncio.to_thread(look_up, number)
     # The database knows whether it still has to be done.
     if not purchase or purchase["status"] != "paid":
@@ -116,6 +120,7 @@ async def find_forgotten_jobs():
             (old, list(FAILED)),
         ).fetchall()
     jobs.add([("refund" if row["delivery_status"] else "order", row["id"]) for row in rows])
+    jobs.add(cases.forgotten_refunds())
 
 
 async def without_the_line():

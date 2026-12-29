@@ -156,5 +156,10 @@ async def refund(purchase):
             "UPDATE purchases SET status = 'refunded' WHERE id = %s AND status = 'paid'", (purchase["id"],)
         ).rowcount
         if changed:
+            db.execute(
+                "UPDATE disputes SET status = 'refunded', reason = 'the store could not deliver', refund_cents = %s, closed_at = %s"
+                " WHERE purchase_id = %s AND closed_at IS NULL",
+                (purchase["total"] - purchase["refunded"], time.time(), purchase["id"]),
+            )
             text = f"Refunded ${purchase['total'] / 100:,.2f}: {purchase_name(db, purchase['id'])}"
             notify(db, purchase["user_id"], "payment", text, "Purchases")

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 import accounts
 import chat
+import desk
 import events
 import metrics
 import orders
@@ -41,6 +42,7 @@ app.include_router(purchases.router)
 app.include_router(orders.router)
 app.include_router(events.router)
 app.include_router(chat.router)
+app.include_router(desk.router)
 telemetry.start(app)
 app.add_middleware(metrics.Measure)
 
@@ -71,7 +73,7 @@ def get_state(user=Depends(find_user)):
         user_purchases = purchases.get_purchases(db, user)
         spent = purchases.spent_this_month(db, user)
     return {
-        "user": {"email": user["email"]},
+        "user": {"email": user["email"], "isAgent": desk.is_agent(user)},
         "settings": json.loads(user["settings"]),
         "cart": cart,
         "watchlist": [stores.public_product(p) for p in watchlist],

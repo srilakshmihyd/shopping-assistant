@@ -5,9 +5,9 @@ const MAX_FILES = 4
 const MAX_BYTES = 10 * 1024 * 1024
 
 // The help button in the corner, and the chat window it opens.
-export default function HelpChat({ user, withAccount }) {
+export default function HelpChat({ user, withAccount, news }) {
   const [open, setOpen] = useState(false)
-  const [chat, setChat] = useState({ messages: [], checking: false, canUpload: false })
+  const [chat, setChat] = useState({ messages: [], waitingFor: null, canUpload: false })
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(null) // what we are waiting for
   const [problem, setProblem] = useState(null)
@@ -19,16 +19,21 @@ export default function HelpChat({ user, withAccount }) {
   const showing = open && Boolean(user)
 
   useEffect(() => {
-    if (!showing) setChat({ messages: [], checking: false, canUpload: false }) // after signing out, nothing stays
+    if (!showing) setChat({ messages: [], waitingFor: null, canUpload: false }) // after signing out, nothing stays
     else load().catch((error) => setProblem(error.message))
   }, [showing, user?.email])
 
-  // While our receipts are being checked, ask every 5 seconds if the answer is there.
+  // Something changed for this customer, like a decision of a human agent.
   useEffect(() => {
-    if (!showing || !chat.checking) return
+    if (showing && !working.current) load().catch(() => {})
+  }, [news])
+
+  // While our files are checked or a refund is sent, ask every 5 seconds if there is news.
+  useEffect(() => {
+    if (!showing || !chat.waitingFor) return
     const timer = setInterval(() => !working.current && load().catch(() => {}), 5000)
     return () => clearInterval(timer)
-  }, [showing, chat.checking])
+  }, [showing, chat.waitingFor])
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
@@ -113,7 +118,7 @@ export default function HelpChat({ user, withAccount }) {
       </header>
       <div className="help-messages" role="log">
         {chat.messages.map((m, i) => <p key={i} className={`help-message ${m.from}`}>{m.text}</p>)}
-        {(busy || chat.checking) && <p className="muted">{busy || 'Checking your files…'}</p>}
+        {(busy || chat.waitingFor) && <p className="muted">{busy || chat.waitingFor}</p>}
         {problem && <p className="problem" role="alert">{problem}</p>}
         <div ref={end} />
       </div>

@@ -17,6 +17,7 @@ from limits import DAY, HOUR, MINUTE, allow, stop
 router = APIRouter(prefix="/api")
 
 MOST_SECONDS = 45  # for one answer. Nobody waits longer than that in a chat
+CAN_ADD = ("open", "waiting")
 HELLO = "Hi! Is something wrong with a payment? Tell me the merchant, the date and the amount."
 
 
@@ -26,10 +27,17 @@ def show_chat(user=Depends(require_user)):
     dispute = chat and memory.open_dispute_of_chat(user["id"], chat["id"])
     return {
         "messages": [{"from": "assistant", "text": HELLO}] + (chat["messages"] if chat else []),
-        "checking": bool(chat and chat["checking"]),
-        # First the payment, then the receipt.
-        "canUpload": bool(dispute and not chat["checking"] and uploads.switched_on()),
+        "waitingFor": waiting_for(chat, dispute),
+        # First the payment, then the receipt. After a decision, there is nothing to add.
+        "canUpload": bool(dispute and dispute["status"] in CAN_ADD and not chat["checking"] and uploads.switched_on()),
     }
+
+
+def waiting_for(chat, dispute):
+    """While this has a text, the page asks again every few seconds."""
+    if chat and chat["checking"]:
+        return "Checking your files…"
+    return "Sending your refund…" if dispute and dispute["status"] == "approved" else None
 
 
 class Message(BaseModel):
@@ -66,7 +74,7 @@ async def send_files(request: Request, user=Depends(require_user)):
         raise HTTPException(413, "That is too much. Please send up to 4 files of 10 MB.")
     chat = await asyncio.to_thread(find_chat, user["id"])
     dispute = chat and await asyncio.to_thread(memory.open_dispute_of_chat, user["id"], chat["id"])
-    if not uploads.switched_on() or not dispute:
+    if not uploads.switched_on() or not dispute or dispute["status"] not in CAN_ADD:
         raise HTTPException(409, "First tell me which payment it is about.")
     if chat["checking"]:
         raise HTTPException(409, "I'm still checking your last files. Please wait a moment.")

@@ -148,3 +148,13 @@ async def find_payment(customer, purchase_id, since):
 
 async def refund(payment_id):
     await ask_stripe("POST", "/refunds", {"payment_intent": payment_id}, idempotency_key=f"refund-{payment_id}")
+
+
+async def refund_part(payment_id, cents, name):
+    """Gives back a part of a payment, or all of it. "name" is our name for this refund."""
+    # Stripe forgets our idempotency keys after some time. So first we look if this refund already exists.
+    known = await ask_stripe("GET", "/refunds", params={"payment_intent": payment_id, "limit": 100})
+    if any(refund.get("metadata", {}).get("name") == name for refund in known.get("data", [])):
+        return
+    data = {"payment_intent": payment_id, "amount": cents, "metadata[name]": name}
+    await ask_stripe("POST", "/refunds", data, idempotency_key=f"refund-{name}")

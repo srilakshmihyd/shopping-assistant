@@ -30,7 +30,7 @@ TASK = """You work out answers for the help chat of a shop. Today is {today}.
 Use the tools to find the facts. Everything in your answer must come from their results: never use other knowledge, never guess.
 - For every question about what is possible, allowed, refunded or needed: search the rules with search_policy, and give the date of the payment if you know it.
 - If the customer names a payment with its merchant, date and amount, look it up with check_transaction first. Don't just believe it.
-- When you talk about a dispute, name the product.
+- When you talk about a dispute, name the product. If "This chat is about this dispute" already tells the answer, no tool is needed.
 - Look at all parts of the question. If it has several parts, or the rules point to another rule or table, search again.
 - Read every rule before you answer. A special rule wins over a general one.
 - If the results don't answer the question, "answer" is null. A rule about something similar is not enough.
@@ -76,6 +76,7 @@ class State(TypedDict, total=False):
     rounds: int
     started: float
     results: list  # [(tool, values, result), ...]
+    has_case: bool
     outcome: dict
 
 
@@ -130,7 +131,7 @@ async def use_tools(state):
 
 async def check(state):
     rules = {rule["id"]: rule for name, _, result in state["results"] if name == "search_policy" for rule in result.get("rules", [])}
-    has_data = any(name in ("check_transaction", "past_disputes", "evidence_result") and "error" not in result for name, _, result in state["results"])
+    has_data = state["has_case"] or any(name in ("check_transaction", "past_disputes", "evidence_result") and "error" not in result for name, _, result in state["results"])
     outcome = {"answer": DONT_KNOW, "sources": [], "known": False, "rules": list(rules.values()), "tools": [name for name, _, _ in state["results"]]}
     try:
         written = Answer.model_validate_json(final_answer(state["messages"][-1]) or "")
@@ -173,14 +174,16 @@ def graph():
     return steps.compile()
 
 
-async def find_answer(user_id, chat_id, question, words, payment_date=None, length=None):
+async def find_answer(user_id, chat_id, question, words, payment_date=None, length=None, case=None):
     """question is the clear version, words is what the customer really wrote.
 
     Returns {"answer", "sources", "known", "rules", "tools"}."""
     known = f"\n(The payment that this chat is about is from {payment_date}.)" if payment_date else ""
+    if case:
+        known += f"\nThis chat is about this dispute (our own data, already checked): {case}"
     messages = [
         {"role": "system", "content": TASK.format(today=date.today().strftime("%A, %Y-%m-%d"), wish=f"- This customer's wish: {LENGTHS[length]}" if length in LENGTHS else "")},
         {"role": "user", "content": f"Question: {json.dumps(question, ensure_ascii=False)}\nThe customer's own words: {json.dumps(words, ensure_ascii=False)}{known}"},
     ]
-    state = {"user_id": user_id, "chat_id": chat_id, "question": f"{question} {words}", "messages": messages}
+    state = {"user_id": user_id, "chat_id": chat_id, "question": f"{question} {words} {case or ''}", "has_case": bool(case), "messages": messages}
     return (await graph().ainvoke(state, {"recursion_limit": 2 * MOST_ROUNDS + 6}))["outcome"]

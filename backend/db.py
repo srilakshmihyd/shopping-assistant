@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS disputes (
     chat_id INTEGER NOT NULL REFERENCES chats(id),
     purchase_id INTEGER NOT NULL REFERENCES purchases(id),
     problem TEXT,                    -- what went wrong, in one sentence
-    status TEXT NOT NULL,            -- open, refunded, rejected, cancelled
+    status TEXT NOT NULL,            -- open, waiting (for a person), approved, refunded, rejected
     needs_person TEXT,               -- why a person must decide, or NULL
     embedding vector(1024),          -- the meaning of the product and the problem
     opened_at DOUBLE PRECISION NOT NULL,
@@ -126,6 +126,12 @@ CREATE TABLE IF NOT EXISTS customer_facts (
     updated_at DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (user_id, name)
 );
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS kind TEXT;               -- see KINDS in checklist.py
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS decided_by TEXT;         -- "checklist", or the email of the human agent
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS decided_at DOUBLE PRECISION;
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS refund_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS refunded INTEGER NOT NULL DEFAULT 0;  -- cents, for refunds of only a part
 ALTER TABLE disputes ADD COLUMN IF NOT EXISTS summarized_at DOUBLE PRECISION;  -- its details are only in the summary now
 -- Everything older than 90 days, in one row per customer. So it can never grow too big.
 CREATE TABLE IF NOT EXISTS customer_summaries (

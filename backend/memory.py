@@ -61,26 +61,36 @@ def create_checkpoint_tables():
 # Episodic: disputes
 
 
-def open_dispute(user_id, chat_id, purchase_id, problem):
-    """Returns (dispute, is_new). There is only one open dispute for a payment, whatever chat it is in."""
+def open_dispute(user_id, chat_id, purchase_id, problem, kind=None):
+    """Returns (dispute, is_new). There is only one open dispute for a payment, whatever chat it is in.
+    No dispute at all means: it was rejected, and the time for an appeal is over."""
     now = time.time()
     with database() as db:
         db.execute("SELECT 1 FROM users WHERE id = %s FOR UPDATE", (user_id,))  # two clicks at once: one after the other
         if not db.execute("SELECT 1 FROM purchases WHERE id = %s AND user_id = %s", (purchase_id, user_id)).fetchone():
             raise ValueError("This payment does not belong to this customer.")
         old = db.execute(
-            "UPDATE disputes SET chat_id = %s, problem = COALESCE(%s, problem) WHERE purchase_id = %s AND closed_at IS NULL RETURNING *",
-            (chat_id, problem, purchase_id),
+            "UPDATE disputes SET chat_id = %s, problem = COALESCE(%s, problem), kind = COALESCE(%s, kind)"
+            " WHERE purchase_id = %s AND closed_at IS NULL RETURNING *",
+            (chat_id, problem, kind, purchase_id),
         ).fetchone()
         if old:
             return old, False
         recent = db.execute("SELECT COUNT(*) AS n FROM disputes WHERE user_id = %s AND opened_at > %s", (user_id, now - 90 * DAY)).fetchone()["n"]
         # Our rule: more than 3 disputes in 90 days, this one included, and a person decides.
         reason = "more than 3 disputes in 90 days" if recent + 1 > 3 else None
+        # After a "no", the customer can appeal once, within 14 days. Another person looks at it.
+        no = db.execute(
+            "SELECT COUNT(*) AS n, MAX(closed_at) AS last FROM disputes WHERE purchase_id = %s AND status = 'rejected'", (purchase_id,)
+        ).fetchone()
+        if no["n"] >= 2 or (no["n"] == 1 and no["last"] < now - 14 * DAY):
+            return None, False
+        if no["n"]:
+            reason = "appeal"
         new = db.execute(
-            "INSERT INTO disputes (user_id, chat_id, purchase_id, problem, status, needs_person, opened_at)"
-            " VALUES (%s, %s, %s, %s, 'open', %s, %s) RETURNING *",
-            (user_id, chat_id, purchase_id, problem, reason, now),
+            "INSERT INTO disputes (user_id, chat_id, purchase_id, problem, kind, status, needs_person, opened_at)"
+            " VALUES (%s, %s, %s, %s, %s, 'open', %s, %s) RETURNING *",
+            (user_id, chat_id, purchase_id, problem, kind, reason, now),
         ).fetchone()
         return new, True
 
@@ -92,9 +102,14 @@ def open_dispute_of_chat(user_id, chat_id):
         ).fetchone()
 
 
-def set_problem(user_id, dispute_id, problem):
+def set_problem(user_id, dispute_id, problem, kind, wants_person):
     with database() as db:
-        db.execute("UPDATE disputes SET problem = %s WHERE id = %s AND user_id = %s AND closed_at IS NULL", (problem, dispute_id, user_id))
+        db.execute(
+            "UPDATE disputes SET problem = COALESCE(%s, problem), kind = COALESCE(%s, kind),"
+            " needs_person = CASE WHEN %s THEN 'the customer asks for a person' ELSE needs_person END"
+            " WHERE id = %s AND user_id = %s AND status = 'open'",
+            (problem, kind, wants_person, dispute_id, user_id),
+        )
 
 
 async def index_dispute(user_id, dispute_id):

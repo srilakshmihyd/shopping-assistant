@@ -85,7 +85,7 @@ export default function Purchases({ purchases, spent, settings, act }) {
                   </td>
                   <td>{day(p.date)}</td>
                   <td className="num">{money(p.total)}</td>
-                  <td>{PAYMENT[p.status]}{p.card && <><br /><span className="muted">{p.card}</span></>}</td>
+                  <td>{PAYMENT[p.status]}{p.refunded > 0 && p.status === 'paid' && <><br />{money(p.refunded)} refunded</>}{p.card && <><br /><span className="muted">{p.card}</span></>}</td>
                   <td>{deliveryText(p)}</td>
                 </tr>
               ))}

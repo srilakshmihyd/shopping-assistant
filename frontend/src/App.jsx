@@ -5,22 +5,25 @@ import Watchlist from './pages/Watchlist.jsx'
 import Purchases from './pages/Purchases.jsx'
 import Settings from './pages/Settings.jsx'
 import Cart from './pages/Cart.jsx'
+import Cases from './pages/Cases.jsx'
 import SignIn, { SignInDialog } from './pages/SignIn.jsx'
 import HelpChat from './components/HelpChat.jsx'
 
 const PAGES = ['Shopping', 'Watchlist', 'Cart', 'Purchases', 'Settings']
+const AGENT_PAGE = 'Cases' // only human agents see it
 
 const ICONS = {
   Shopping: 'M5 8h14l-1 12H6zM9 8V7a3 3 0 0 1 6 0v1',
   Watchlist: 'M6 17v-6a6 6 0 0 1 12 0v6l1.5 1.5h-15zM10 21h4',
   Cart: 'M3 4h2.5l2.2 11h10.6L20 7.5H6.3M9.5 19.5h.01M16.5 19.5h.01',
   Purchases: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
+  Cases: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
   Settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5',
 }
 
 const pageFromUrl = () => {
   const name = window.location.hash.slice(1)
-  return PAGES.find((p) => p.toLowerCase() === name) || 'Shopping'
+  return [...PAGES, AGENT_PAGE].find((p) => p.toLowerCase() === name) || 'Shopping'
 }
 
 export default function App() {
@@ -140,7 +143,7 @@ export default function App() {
       <header className="side">
         <p className="brand">Shopping assistant</p>
         <nav aria-label="Main">
-          {PAGES.map((name) => (
+          {(user?.isAgent ? [...PAGES, AGENT_PAGE] : PAGES).map((name) => (
             <a key={name} href={`#${name.toLowerCase()}`} aria-current={page === name ? 'page' : undefined}>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d={ICONS[name]} />
@@ -175,6 +178,7 @@ export default function App() {
         {page === 'Cart' && user && <Cart items={cart} act={act} />}
         {page === 'Watchlist' && user && <Watchlist products={watchlist} act={act} onBuy={buy} onWatch={toggleWatch} onCart={addToCart} />}
         {page === 'Purchases' && user && <Purchases {...{ purchases, spent, settings, act }} />}
+        {page === 'Cases' && user && <Cases news={data} setNotice={setNotice} />}
         {page === 'Settings' && user && (
           <Settings
             {...{ user, settings, notifications }}
@@ -184,7 +188,7 @@ export default function App() {
         )}
       </main>
 
-      <HelpChat {...{ user, withAccount }} />
+      {page !== 'Cases' && <HelpChat {...{ user, withAccount }} news={data} />}
 
       {signInFor && !user && (
         <SignInDialog

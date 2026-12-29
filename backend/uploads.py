@@ -9,6 +9,8 @@ The table is the line here, not Redis: these jobs are slow, and none may get los
 """
 
 import asyncio
+import base64
+import io
 import json
 import time
 import uuid
@@ -17,6 +19,7 @@ from functools import cache
 
 from google.cloud import storage
 
+import cases
 import evidence
 from agent_tools import DAYS_OFF, same_merchant
 from config import get_setting
@@ -109,6 +112,8 @@ async def check(upload):
     try:
         contents = await asyncio.gather(*[asyncio.to_thread(download, file["place"]) for file in files])
         answers = await evidence.read_evidence(contents)
+        for file, answer in zip(files, answers):
+            answer["clean"] = await asyncio.to_thread(keep_clean, file["place"], answer.pop("images", []))
     except Exception as error:
         print(f"Upload {upload['id']}, try {upload['tries']}: {error if isinstance(error, evidence.EvidenceError) else type(error).__name__}", flush=True)
         if upload["tries"] >= MOST_TRIES:
@@ -118,13 +123,20 @@ async def check(upload):
         return
     payment = await asyncio.to_thread(find_payment, upload)
     lines = [f"{file['name']}: {explain(answer, payment)}" for file, answer in zip(files, answers)]
-    # For now, the chat ends here. Next come the refund rules.
-    text = "\n".join(lines) + "\nI saved this with your dispute. Deciding about it here is coming soon."
-    await asyncio.to_thread(finish, upload, "done", answers, text)
+    if await asyncio.to_thread(finish, upload, "done", answers, "\n".join(lines)) and upload["dispute_id"]:
+        await asyncio.to_thread(cases.decide, upload["user_id"], upload["dispute_id"], say_it=True)
 
 
 def download(place):
     return bucket().blob(place).download_as_bytes(timeout=60)
+
+
+def keep_clean(place, images):
+    """The clean pictures from the locked room, for a human agent. Returns their places."""
+    places = [f"{place}-clean-{number}" for number in range(len(images))]
+    for new_place, image in zip(places, images):
+        bucket().blob(new_place).upload_from_file(io.BytesIO(base64.b64decode(image)), content_type="image/jpeg", timeout=60)
+    return places
 
 
 def find_payment(upload):
@@ -198,3 +210,4 @@ def finish(upload, status, result, text):
         ).rowcount
         if changed:
             add_message(db, upload["chat_id"], "assistant", text)
+        return bool(changed)

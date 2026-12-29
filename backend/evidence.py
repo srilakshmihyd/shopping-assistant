@@ -58,6 +58,7 @@ async def explain(result):
         "facts": layout.model_dump(exclude={"orders_to_ai"}),
         "suspicious": bool(found),
         "suspicious_text": found,
+        "images": [page.image for page in result.pages],  # clean copies, for a person
     }
 
 

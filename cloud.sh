@@ -180,6 +180,14 @@ tools-key() {
   echo "Made. Nobody needs to see it. New pods read it when they start."
 }
 
+## agent-email: choose which account is the human agent (decides about disputes)
+agent-email() {
+  read -r -p "Email of the human agent's account in the shop: " email
+  kubectl patch secret shop-secrets --type merge -p "{\"stringData\":{\"AGENT_EMAILS\":\"$email\"}}"
+  kubectl rollout restart deployment backend
+  kubectl rollout status deployment backend --timeout=10m
+}
+
 # ---------- Receipts: private storage, and the cluster with the locked rooms ----------
 
 ## evidence-storage: create the private storage for customers' receipts (once)

@@ -52,6 +52,11 @@ steps:
           exit 0
         fi
         gcloud container clusters get-credentials ${_CLUSTER} --region=${_REGION}
+        # Without this key the tools can't start. Better to say so now than after minutes of waiting.
+        if [ -z "$$(kubectl get secret shop-secrets -o jsonpath='{.data.TOOLS_KEY}')" ]; then
+          echo "TOOLS_KEY is missing. In Cloud Shell, run ./cloud.sh tools-key, then press Retry. Nothing was changed."
+          exit 1
+        fi
         sed -i "s/:VERSION/:$SHORT_SHA/" k8s/*.yaml
         kubectl delete job load-policies --ignore-not-found  # a finished job can't be changed, only replaced
         kubectl apply -f k8s/

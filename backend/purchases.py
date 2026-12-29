@@ -156,6 +156,7 @@ def get_purchases(db, user):
             "items": [{**item, "price": item["price"] / 100} for item in items[row["id"]]],
             "tax": row["tax"] / 100,
             "total": row["total"] / 100,
+            "refunded": row["refunded"] / 100,
             "status": row["status"],
             "card": row["card"],
             "date": row["updated_at"] * 1000,
@@ -171,7 +172,7 @@ def spent_this_month(db, user):
     now = time.localtime()
     month_start = time.mktime((now.tm_year, now.tm_mon, 1, 0, 0, 0, 0, 0, -1))
     return db.execute(
-        "SELECT COALESCE(SUM(total), 0) AS spent FROM purchases WHERE user_id = %s AND status = 'paid' AND updated_at >= %s",
+        "SELECT COALESCE(SUM(total - refunded), 0) AS spent FROM purchases WHERE user_id = %s AND status = 'paid' AND updated_at >= %s",
         (user["id"], month_start),
     ).fetchone()["spent"]
 
