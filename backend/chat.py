@@ -13,19 +13,23 @@ import time
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
 import model
+import uploads
 from accounts import require_user
 from agent_tools import check_transaction
 from db import database, reading
-from limits import DAY, MINUTE, allow, stop
+from evidence import MAX_BYTES, MAX_FILES
+from limits import DAY, HOUR, MINUTE, allow, stop
 
 router = APIRouter(prefix="/api")
 
 HELLO = "Hi! Is something wrong with a payment? Tell me the merchant, the date and the amount."
 NOT_ALLOWED = "Sorry, that's not allowed. I can only help you with your own payments."
+NEXT = "Now please add your receipt with the 📎 button: up to 4 files (JPG, PNG or PDF), 10 MB each."
+NEXT_LATER = "The next step is your receipt. Uploading it here is coming soon."
 OTHER = "For now, I can only help with a payment that is wrong. Which merchant, date and amount is it about?"
 QUESTIONS = {"merchant": "the merchant's name", "date": "the date of the payment", "amount": "the exact amount"}
 
@@ -36,7 +40,12 @@ QUESTIONS = {"merchant": "the merchant's name", "date": "the date of the payment
 @router.get("/chat")
 def show_chat(user=Depends(require_user)):
     chat = find_chat(user["id"])
-    return {"messages": [{"from": "assistant", "text": HELLO}] + (chat["messages"] if chat else [])}
+    return {
+        "messages": [{"from": "assistant", "text": HELLO}] + (chat["messages"] if chat else []),
+        "checking": bool(chat and chat["checking"]),
+        # First the payment, then the receipt.
+        "canUpload": bool(chat and "order" in chat["facts"] and not chat["checking"] and uploads.switched_on()),
+    }
 
 
 class Message(BaseModel):
@@ -61,6 +70,34 @@ async def send_message(message: Message, user=Depends(require_user)):
     facts, text = await answer(user["id"], chat["facts"], understood)
     await asyncio.to_thread(save, user["id"], chat["id"], facts, message.text, text)
     return {"messages": [{"from": "assistant", "text": text}]}
+
+
+@router.post("/chat/files")
+async def send_files(request: Request, user=Depends(require_user)):
+    """Up to 4 receipts. We look at the size first, before we accept any of it."""
+    if int(request.headers.get("content-length") or 10**12) > MAX_FILES * MAX_BYTES + 100_000:
+        raise HTTPException(413, "That is too much. Please send up to 4 files of 10 MB.")
+    chat = await asyncio.to_thread(find_chat, user["id"])
+    if not uploads.switched_on() or not chat or "order" not in chat["facts"]:
+        raise HTTPException(409, "First tell me which payment it is about.")
+    if chat["checking"]:
+        raise HTTPException(409, "I'm still checking your last files. Please wait a moment.")
+    if not await asyncio.to_thread(allow, "upload", f"user {user['id']}", 10, HOUR):
+        stop("That was a lot of files. Please try again in an hour.", HOUR)
+    async with request.form(max_files=MAX_FILES + 1, max_fields=0) as form:
+        files = form.getlist("files")
+        if not 1 <= len(files) <= MAX_FILES:
+            raise HTTPException(400, "Please choose 1 to 4 files.")
+        if any(file.size > MAX_BYTES for file in files):
+            raise HTTPException(413, "One of your files is bigger than 10 MB.")
+        try:
+            saved = await asyncio.to_thread(uploads.receive, user["id"], chat["id"], [(file.filename, file.file) for file in files])
+        except Exception as error:
+            print(f"Upload not saved: {type(error).__name__}", flush=True)
+            raise HTTPException(502, "I could not save your files. Please try again.")
+    if not saved:
+        raise HTTPException(409, "I'm still checking your last files. Please wait a moment.")
+    return {}
 
 
 @router.post("/chat/new")
@@ -140,7 +177,7 @@ async def answer(user_id, facts, understood):
     facts["order"] = matches[0]["order"]
     if matches[0]["status"] == "refunded":
         return facts, f"I found it: order {describe(matches[0])}. This payment was already refunded."
-    return facts, f"I found it: order {describe(matches[0])}.\nThe next step is your receipt. Uploading it here is coming soon."
+    return facts, f"I found it: order {describe(matches[0])}.\n{NEXT if uploads.switched_on() else NEXT_LATER}"
 
 
 def describe(match):
@@ -160,7 +197,8 @@ def find_chat(user_id):
         messages = db.execute(
             "SELECT sender AS \"from\", text FROM chat_messages WHERE chat_id = %s ORDER BY id DESC LIMIT 100", (chat["id"],)
         ).fetchall()
-    return {"id": chat["id"], "facts": json.loads(chat["facts"]), "messages": messages[::-1]}
+        checking = uploads.is_checking(db, chat["id"])
+    return {"id": chat["id"], "facts": json.loads(chat["facts"]), "messages": messages[::-1], "checking": checking}
 
 
 def save(user_id, chat_id, facts, said, answered):
@@ -171,5 +209,5 @@ def save(user_id, chat_id, facts, said, answered):
                 "INSERT INTO chats (user_id, facts, created_at) VALUES (%s, '{}', %s) RETURNING id", (user_id, now)
             ).fetchone()["id"]
         db.execute("UPDATE chats SET facts = %s WHERE id = %s", (json.dumps(facts), chat_id))
-        for sender, text in (("user", said), ("assistant", answered)):
-            db.execute("INSERT INTO chat_messages (chat_id, sender, text, created_at) VALUES (%s, %s, %s, %s)", (chat_id, sender, text, now))
+        uploads.add_message(db, chat_id, "user", said)
+        uploads.add_message(db, chat_id, "assistant", answered)

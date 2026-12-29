@@ -146,6 +146,9 @@ night() {
   kubectl annotate scaledobject --all autoscaling.keda.sh/paused-replicas=0 --overwrite
   kubectl scale deployment --all --replicas=0
   db-off || echo "The database may need a few more minutes to stop. That is fine."
+  if gcloud container clusters describe sandbox --zone="$SANDBOX_ZONE" >/dev/null 2>&1; then
+    echo "The cluster 'sandbox' is still on and costs about 4 dollars a day. To delete it: ./cloud.sh sandbox-off"
+  fi
 }
 
 ## morning: switch everything on again
@@ -164,12 +167,98 @@ morning() {
   echo "Good morning! Your shop is open."
 }
 
+# ---------- Receipts: private storage, and the cluster with the locked rooms ----------
+
+## evidence-storage: create the private storage for customers' receipts (once)
+evidence-storage() {
+  bucket="gs://$PROJECT-evidence"
+  gcloud storage buckets describe "$bucket" >/dev/null 2>&1 ||
+    gcloud storage buckets create "$bucket" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
+  # Google deletes every receipt after 90 days.
+  rules=$(mktemp)
+  echo '{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 90}}]}' > "$rules"
+  gcloud storage buckets update "$bucket" --lifecycle-file="$rules"
+  rm "$rules"
+  # The shop's pods may add and read receipts, but not delete or change them.
+  number=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
+  pods="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/default/sa/default"
+  for role in objectCreator objectViewer; do
+    gcloud storage buckets add-iam-policy-binding "$bucket" --member="$pods" --role="roles/storage.$role" >/dev/null
+  done
+  echo "Ready: $bucket"
+}
+
+SANDBOX_ZONE=us-central1-a
+SANDBOX_KUBE=$HOME/.kube/sandbox  # its own file, so a command for one cluster never hits the other
+
+## sandbox-on: create the cluster with the locked rooms, and connect it to the shop (COSTS MONEY)
+sandbox-on() {
+  if gcloud container clusters describe sandbox --zone="$SANDBOX_ZONE" >/dev/null 2>&1; then
+    KUBECONFIG=$SANDBOX_KUBE gcloud container clusters get-credentials sandbox --zone="$SANDBOX_ZONE"
+  else
+    ask "This creates a second cluster that costs about 4 dollars a day until you run sandbox-off."
+    nodes="sandbox-nodes@$PROJECT.iam.gserviceaccount.com"
+    if ! gcloud iam service-accounts describe "$nodes" >/dev/null 2>&1; then
+      gcloud iam service-accounts create sandbox-nodes
+      sleep 10
+    fi
+    gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$nodes" \
+      --role=roles/container.defaultNodeServiceAccount --condition=None >/dev/null
+    gcloud artifacts repositories add-iam-policy-binding shop --location="$REGION" \
+      --member="serviceAccount:$nodes" --role=roles/artifactregistry.reader >/dev/null
+    # Ubuntu, because OpenShell needs Landlock, and Google's own Linux doesn't have it.
+    KUBECONFIG=$SANDBOX_KUBE gcloud container clusters create sandbox --zone="$SANDBOX_ZONE" \
+      --num-nodes=1 --machine-type=e2-standard-2 --disk-size=50 --image-type=UBUNTU_CONTAINERD \
+      --enable-ip-alias --enable-dataplane-v2 --workload-pool="$PROJECT.svc.id.goog" --service-account="$nodes"
+  fi
+
+  sandbox-kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.15/sandbox.yaml
+  sandbox-kubectl -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=10m
+  # It lets in only programs with a pass from the shop's cluster.
+  helm --kubeconfig "$SANDBOX_KUBE" upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell \
+    --version 0.1.14 --namespace openshell --create-namespace \
+    --set server.telemetryEnabled=false \
+    --set server.oidc.issuer="https://container.googleapis.com/v1/projects/$PROJECT/locations/$REGION/clusters/$CLUSTER" \
+    --set-string 'gatewayConfig.openshell\.gateway\.oidc.admin_role=' \
+    --set-string 'gatewayConfig.openshell\.gateway\.oidc.user_role=' \
+    --set resources.requests.cpu=250m --set resources.requests.memory=512Mi \
+    --wait --timeout 15m
+
+  gcloud compute addresses describe openshell-ip --region="$REGION" >/dev/null 2>&1 ||
+    gcloud compute addresses create openshell-ip --region="$REGION" --subnet=default --addresses=10.128.15.200
+  shop_pods=$(gcloud container clusters describe "$CLUSTER" --region="$REGION" --format='value(clusterIpv4Cidr)')
+  [ -n "$shop_pods" ] || { echo "I can't find the shop's cluster."; exit 1; }
+  sed "s|SHOP_PODS|\"$shop_pods\"|" sandbox/openshell-private.yaml | sandbox-kubectl apply -f -
+
+  # The worker needs OpenShell's certificate, to know that it talks to the right one.
+  certificate=$(mktemp)
+  sandbox-kubectl get secret openshell-client-tls -n openshell -o jsonpath='{.data.ca\.crt}' | base64 -d > "$certificate"
+  kubectl create configmap openshell-ca --from-file=ca.crt="$certificate" --dry-run=client -o yaml | kubectl apply -f -
+  rm "$certificate"
+
+  echo "Waiting for the private address..."
+  sandbox-kubectl wait service/openshell-private -n openshell --timeout=5m \
+    --for=jsonpath='{.status.loadBalancer.ingress[0].ip}'=10.128.15.200
+  echo "The locked rooms are ready."
+}
+
+## sandbox-off: delete the cluster with the locked rooms, to save money. Receipts wait or fail until sandbox-on
+sandbox-off() {
+  ask "This deletes the cluster 'sandbox'. ./cloud.sh sandbox-on creates it again."
+  sandbox-kubectl delete service openshell-private -n openshell --ignore-not-found --timeout=5m || true
+  gcloud container clusters delete sandbox --zone="$SANDBOX_ZONE" --quiet
+}
+
+sandbox-kubectl() { KUBECONFIG=$SANDBOX_KUBE kubectl "$@"; }
+
 # ---------- Runs the command you typed ----------
 
 command=${1:-help}
 if grep -q "^## $command:" "$0"; then
   # Always use our project, even if gcloud is set to another one.
   export CLOUDSDK_CORE_PROJECT=$PROJECT
+  # And always the shop's cluster, even in a tab where kubectl talks to the other one.
+  export KUBECONFIG=$HOME/.kube/config
   shift
   "$command" "$@"
 else

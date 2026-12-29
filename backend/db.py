@@ -105,6 +105,18 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     text TEXT NOT NULL,
     created_at DOUBLE PRECISION NOT NULL
 );
+-- Receipts from the help chat. A worker takes the rows that are "waiting" (see uploads.py).
+CREATE TABLE IF NOT EXISTS uploads (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    files TEXT NOT NULL,             -- JSON: the name, and the place in the bucket
+    status TEXT NOT NULL,            -- waiting, checking, done, failed
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_try_at DOUBLE PRECISION NOT NULL,
+    result TEXT,                     -- JSON: what we read, for the agent and for a person
+    created_at DOUBLE PRECISION NOT NULL
+);
 -- Indexes work like the index of a book: they find a user's rows without reading them all.
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires_at);
@@ -114,6 +126,8 @@ CREATE INDEX IF NOT EXISTS purchases_status ON purchases (status);
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id);
 CREATE INDEX IF NOT EXISTS chats_user ON chats (user_id, id);
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
+CREATE INDEX IF NOT EXISTS uploads_chat ON uploads (chat_id);
+CREATE INDEX IF NOT EXISTS uploads_to_do ON uploads (next_try_at) WHERE status IN ('waiting', 'checking');
 """
 
 

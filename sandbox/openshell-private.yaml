@@ -1,0 +1,18 @@
+# In the "sandbox" cluster: a private address for OpenShell. It can't be reached from the internet,
+# and Google's firewall lets in only the pods of the shop. (./cloud.sh sandbox-on fills in SHOP_PODS.)
+apiVersion: v1
+kind: Service
+metadata:
+  name: openshell-private
+  namespace: openshell
+  annotations:
+    networking.gke.io/load-balancer-type: Internal
+spec:
+  type: LoadBalancer
+  loadBalancerIP: 10.128.15.200  # reserved by ./cloud.sh sandbox-on; also in k8s/worker.yaml
+  loadBalancerSourceRanges: [SHOP_PODS]
+  selector:
+    app.kubernetes.io/name: openshell
+    app.kubernetes.io/instance: openshell
+  ports:
+    - {name: grpc, port: 8080, targetPort: grpc}

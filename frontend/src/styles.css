@@ -245,3 +245,4 @@ summary { width: fit-content; padding-block: 6px; font-weight: 600; cursor: poin
   .help-button { right: 16px; bottom: 156px; }
   .help { inset: auto 8px 76px; width: auto; height: min(560px, calc(100dvh - 92px)); }
 }
+.help .attach { flex: none; width: 44px; padding: 0; font-size: 20px; }

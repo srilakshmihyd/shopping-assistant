@@ -11,3 +11,5 @@ opentelemetry-sdk==1.46.2
 redis==8.2.1
 prometheus-client==0.27.0
 openshell==0.1.14
+google-cloud-storage==3.18.2
+python-multipart==0.0.37

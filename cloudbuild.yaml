@@ -29,13 +29,12 @@ steps:
     entrypoint: bash
     args: ['-c', 'docker build -t ${_IMAGES}/evidence:$SHORT_SHA sandbox && docker push ${_IMAGES}/evidence:$SHORT_SHA']
     waitFor: ['-']
-    allowFailure: true  # the shop doesn't use it yet, so it must not stop the shop's update
 
-  # Runs only if the shop's three images worked. If not, the live site stays as it is.
+  # Runs only if all images worked. If not, the live site stays as it is.
   - id: update-live-site
     name: gcr.io/google.com/cloudsdktool/google-cloud-cli
     entrypoint: bash
-    waitFor: [backend, pretend-store, website]
+    waitFor: [backend, pretend-store, website, evidence]
     args:
       - -c
       - |

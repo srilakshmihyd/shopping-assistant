@@ -3,8 +3,9 @@
 export async function api(method, path, data) {
   const response = await fetch(`/api${path}`, {
     method,
-    headers: data ? { 'Content-Type': 'application/json' } : {},
-    body: data ? JSON.stringify(data) : undefined,
+    // Files go as they are; the browser writes their header itself.
+    headers: data && !(data instanceof FormData) ? { 'Content-Type': 'application/json' } : {},
+    body: data instanceof FormData ? data : data && JSON.stringify(data),
   }).catch(() => null)
   const body = await response?.json().catch(() => null)
   if (!response?.ok || !body) {

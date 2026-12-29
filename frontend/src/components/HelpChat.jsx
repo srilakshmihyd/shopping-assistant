@@ -1,70 +1,91 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 
+const MAX_FILES = 4
+const MAX_BYTES = 10 * 1024 * 1024
+
 // The help button in the corner, and the chat window it opens.
 export default function HelpChat({ user, withAccount }) {
   const [open, setOpen] = useState(false)
-  const [messages, setMessages] = useState([])
+  const [chat, setChat] = useState({ messages: [], checking: false, canUpload: false })
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(null) // what we are waiting for
   const [problem, setProblem] = useState(null)
   const end = useRef(null)
   const input = useRef(null)
   const button = useRef(null)
+  const picker = useRef(null)
+  const working = useRef(false)
   const showing = open && Boolean(user)
 
   useEffect(() => {
-    if (showing) load()
-    else setMessages([]) // after signing out, nothing stays on the screen
+    if (!showing) setChat({ messages: [], checking: false, canUpload: false }) // after signing out, nothing stays
+    else load().catch((error) => setProblem(error.message))
   }, [showing, user?.email])
+
+  // While our receipts are being checked, ask every 5 seconds if the answer is there.
+  useEffect(() => {
+    if (!showing || !chat.checking) return
+    const timer = setInterval(() => !working.current && load().catch(() => {}), 5000)
+    return () => clearInterval(timer)
+  }, [showing, chat.checking])
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
-  }, [messages, busy])
+  }, [chat, busy])
 
   // While we wait for an answer the field is switched off, so give the cursor back afterwards.
   useEffect(() => {
     if (showing && !busy) input.current?.focus()
   }, [showing, busy])
 
-  async function run(work) {
-    setBusy(true)
+  const load = async () => setChat(await api('GET', '/chat'))
+
+  async function run(what, work) {
+    working.current = true
+    setBusy(what)
     setProblem(null)
     try {
       await work()
+      await load()
       return true
     } catch (error) {
       setProblem(error.message)
       return false
     } finally {
-      setBusy(false)
+      working.current = false
+      setBusy(null)
     }
   }
-
-  const load = () => run(async () => setMessages((await api('GET', '/chat')).messages))
 
   async function send(event) {
     event.preventDefault()
     const said = text.trim()
     if (!said || busy) return
-    const before = messages
+    const before = chat
     setText('')
-    setMessages([...before, { from: 'user', text: said }])
-    const worked = await run(async () => {
-      const answer = await api('POST', '/chat', { text: said })
-      setMessages([...before, { from: 'user', text: said }, ...answer.messages])
-    })
-    if (!worked) {
+    setChat({ ...before, messages: [...before.messages, { from: 'user', text: said }] })
+    if (!(await run('One moment…', () => api('POST', '/chat', { text: said })))) {
       // It was not saved. Put the text back, so nobody has to type it twice.
-      setMessages(before)
+      setChat(before)
       setText(said)
     }
   }
 
-  const startAgain = () => run(async () => {
-    await api('POST', '/chat/new')
-    setMessages((await api('GET', '/chat')).messages)
-  })
+  function sendFiles(event) {
+    const files = [...event.target.files]
+    event.target.value = '' // so the same file can be chosen again
+    if (!files.length) return
+    // The backend checks this too. Here it saves the customer a long upload for nothing.
+    if (files.length > MAX_FILES) return setProblem(`Please choose up to ${MAX_FILES} files.`)
+    const tooBig = files.find((file) => file.size > MAX_BYTES)
+    if (tooBig) return setProblem(`${tooBig.name} is bigger than 10 MB.`)
+    const form = new FormData()
+    files.forEach((file) => form.append('files', file))
+    run('Uploading…', () => api('POST', '/chat/files', form))
+  }
+
+  const startAgain = () => run('One moment…', () => api('POST', '/chat/new'))
 
   function close() {
     setOpen(false)
@@ -87,26 +108,32 @@ export default function HelpChat({ user, withAccount }) {
     <section className="help" role="dialog" aria-label="Help with a payment" onKeyDown={(e) => e.key === 'Escape' && close()}>
       <header>
         <h2>Help with a payment</h2>
-        <button onClick={startAgain} disabled={busy || messages.length < 2}>Start again</button>
+        <button onClick={startAgain} disabled={Boolean(busy) || chat.messages.length < 2}>Start again</button>
         <button className="help-close" onClick={close} aria-label="Close">×</button>
       </header>
       <div className="help-messages" role="log">
-        {messages.map((m, i) => <p key={i} className={`help-message ${m.from}`}>{m.text}</p>)}
-        {busy && <p className="muted">One moment…</p>}
+        {chat.messages.map((m, i) => <p key={i} className={`help-message ${m.from}`}>{m.text}</p>)}
+        {(busy || chat.checking) && <p className="muted">{busy || 'Checking your files…'}</p>}
         {problem && <p className="problem" role="alert">{problem}</p>}
         <div ref={end} />
       </div>
       <form onSubmit={send}>
+        {chat.canUpload && (
+          <>
+            <input ref={picker} type="file" className="hidden" tabIndex={-1} multiple accept="image/jpeg,image/png,application/pdf" onChange={sendFiles} aria-label="Receipts" />
+            <button type="button" className="attach" disabled={Boolean(busy)} onClick={() => picker.current.click()} aria-label="Add receipts" title="Up to 4 files, 10 MB each">📎</button>
+          </>
+        )}
         <input
           ref={input}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          disabled={busy}
+          disabled={Boolean(busy)}
           maxLength={1000}
           placeholder="Best Buy, Dec 20, $54.00"
           aria-label="Your message"
         />
-        <button className="primary" disabled={busy || !text.trim()}>Send</button>
+        <button className="primary" disabled={Boolean(busy) || !text.trim()}>Send</button>
       </form>
     </section>
   )

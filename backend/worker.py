@@ -12,6 +12,7 @@ import redis
 import redis.asyncio
 
 import jobs
+import uploads
 from config import get_setting
 from db import create_tables, database, reading
 from orders import FAILED, place_order, place_orders, refund, refund_failed_orders
@@ -82,7 +83,26 @@ async def work_the_line():
         await asyncio.gather(*(work(store) for _ in range(AT_ONCE)))
 
 
-# 2. Regular rounds
+# 2. Receipts from the help chat
+
+
+async def check_receipts():
+    """One upload at a time, beside the other jobs. It is mostly waiting, so orders don't become slower."""
+    while uploads.switched_on() and not stopping.is_set():
+        try:
+            upload = await asyncio.to_thread(uploads.take)
+            if upload:
+                await uploads.check(upload)
+                continue
+        except Exception as error:
+            print(f"check_receipts failed: {type(error).__name__}", flush=True)
+        try:
+            await asyncio.wait_for(stopping.wait(), 2)
+        except TimeoutError:
+            pass
+
+
+# 3. Regular rounds
 
 
 async def find_forgotten_jobs():
@@ -152,7 +172,7 @@ async def main():
     # When Kubernetes stops this pod: finish the jobs in our hands, and take no new ones.
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
     print("Worker is running", flush=True)
-    await asyncio.gather(work_the_line(), make_rounds())
+    await asyncio.gather(work_the_line(), check_receipts(), make_rounds())
 
 
 if __name__ == "__main__":
