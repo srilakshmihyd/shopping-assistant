@@ -1,0 +1,4 @@
+# Only for the tests, not for the shop
+-r ../backend/requirements.txt
+ragas==0.4.4
+langchain-openai==1.8.11

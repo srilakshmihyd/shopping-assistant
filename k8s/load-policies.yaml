@@ -1,0 +1,23 @@
+# After every push: load new or changed dispute rules into the database, then stop.
+# If a file can't be read safely, nothing changes and the shop keeps the rules it has.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load-policies
+spec:
+  backoffLimit: 1  # one more try
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels: {app: load-policies}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: load-policies
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/policies:VERSION  # filled in by cloudbuild.yaml on every push
+          envFrom:
+            - secretRef: {name: shop-secrets}
+          env:
+            - {name: DB_POOL_SIZE, value: "2"}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}

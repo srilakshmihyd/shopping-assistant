@@ -30,11 +30,18 @@ steps:
     args: ['-c', 'docker build -t ${_IMAGES}/evidence:$SHORT_SHA sandbox && docker push ${_IMAGES}/evidence:$SHORT_SHA']
     waitFor: ['-']
 
+  # Loads the dispute rules into the database.
+  - id: policies
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args: ['-c', 'docker build -t ${_IMAGES}/policies:$SHORT_SHA -f policies/Dockerfile . && docker push ${_IMAGES}/policies:$SHORT_SHA']
+    waitFor: ['-']
+
   # Runs only if all images worked. If not, the live site stays as it is.
   - id: update-live-site
     name: gcr.io/google.com/cloudsdktool/google-cloud-cli
     entrypoint: bash
-    waitFor: [backend, pretend-store, website, evidence]
+    waitFor: [backend, pretend-store, website, evidence, policies]
     args:
       - -c
       - |
@@ -46,10 +53,17 @@ steps:
         fi
         gcloud container clusters get-credentials ${_CLUSTER} --region=${_REGION}
         sed -i "s/:VERSION/:$SHORT_SHA/" k8s/*.yaml
+        kubectl delete job load-policies --ignore-not-found  # a finished job can't be changed, only replaced
         kubectl apply -f k8s/
         for part in website backend worker pretend-store; do
           kubectl rollout status deployment/$$part --timeout=10m
         done
+        # The site is updated now. This only tells us if the rules were loaded too.
+        if ! kubectl wait --for=condition=complete job/load-policies --timeout=5m; then
+          kubectl logs job/load-policies --tail=20
+          echo "The new rules were NOT loaded. The shop still uses the old ones."
+          exit 1
+        fi
 
 timeout: 1800s
 
