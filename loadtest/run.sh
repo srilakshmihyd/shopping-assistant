@@ -9,6 +9,7 @@
 #   ./loadtest/run.sh stress     1,000 more every 3 minutes, up to 5,000: where is the limit?
 #   ./loadtest/run.sh soak       500 customers for an hour: does something slowly get worse?
 #   ./loadtest/run.sh disputes 500 20   customers with a dispute: 500 an hour, for 20 minutes (chat, receipt, decision, refund)
+#   ./loadtest/run.sh mixed 500 500 20  a normal day: 500 shoppers and 500 disputes an hour together, for 20 minutes
 #   ./loadtest/run.sh chaos      break 24 things while 500 customers are shopping, and write a report (about an hour)
 #   ./loadtest/run.sh chaos agent    only the scenarios with "agent" in their name
 #   ./loadtest/run.sh all        smoke, spike, stress and chaos, one after another (about an hour and a half)
@@ -66,9 +67,10 @@ run-test() { # how many customers, seconds until all have arrived, seconds that 
 }
 
 start-disputes() { # how many an hour, for how many minutes
-  # Each run takes other customers, because each pretend payment can be disputed only once.
+  # Customers 1001 to 1900. (The shoppers of k6 come first in the list.) Each run takes the next ones,
+  # because each pretend payment can be disputed only once.
   first=$(kubectl exec deployment/backend -- python -c "import db
-with db.reading() as d: print(d.execute('SELECT COALESCE(MAX(user_id), 0) + 1 AS n FROM disputes WHERE user_id < 1900').fetchone()['n'])")
+with db.reading() as d: print(d.execute('SELECT COALESCE(MAX(user_id), 1000) + 1 AS n FROM disputes WHERE user_id BETWEEN 1001 AND 1900').fetchone()['n'])")
   save-files
   kubectl delete job disputes --ignore-not-found
   sed -e "s|HOW_MANY|$1|" -e "s|HOW_LONG|$2|" -e "s|WHO_FIRST|$first|" -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" \
@@ -84,6 +86,18 @@ show-size() { # every 30 seconds: how many pods, rooms and machines
     kubectl get deployment agent tools receipts --no-headers 2>/dev/null |
       awk -v r="$rooms" -v m="$machines" '{printf "%s %s  ", $1, $2} END {printf "locked rooms %s  sandbox machines %s\n", r, m}' | sed "s|^|        $(date +%H:%M:%S)  |"
   done
+}
+
+mixed() { # shoppers at the same time, disputes an hour, minutes
+  shoppers=$(mktemp)
+  run-test "$1" 60 $(($3 * 60 + 240)) > "$shoppers" 2>&1 &
+  echo "$1 shoppers are coming, and with them customers with a dispute."
+  sleep 60
+  disputes "$2" "$3" || true
+  echo "What the shoppers saw:"
+  kubectl exec job/k6 -c k6 -- kill -INT 1 || true
+  sleep 20
+  kubectl logs job/k6 -c k6 --tail=60 | grep -E "http_req_failed|checks_succeeded|step:" || true
 }
 
 disputes() {
@@ -168,6 +182,7 @@ case "${1:-}" in
     for ((size = 1000; size <= most; size += 1000)); do stages+="60s:$size 120s:$size "; done
     STAGES="${stages% }" STEP=1000 run-test "$most" $((most / 1000 * 180 - 120)) 120
     ;;
+  mixed) mixed "${2:-500}" "${3:-500}" "${4:-20}" ;;
   disputes) disputes "${2:-500}" "${3:-20}" ;;
   chaos) chaos "${@:2}" ;;
   all)
@@ -202,5 +217,5 @@ case "${1:-}" in
     if in-test-mode || agent-in-test-mode; then echo "STILL IN TEST MODE. Run stop again."; exit 1; fi
     echo "Your site is back to normal."
     ;;
-  *) sed -n '2,18p' run.sh ;;
+  *) sed -n '2,19p' run.sh ;;
 esac

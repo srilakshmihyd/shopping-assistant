@@ -3,7 +3,8 @@
     ./loadtest/run.sh disputes 500 20      500 an hour, for 20 minutes
 
 The receipts are real PDF files, so the locked rooms have real work. Only the AI models are stand-ins.
-Four kinds of customers:   60%  the receipt shows 4 dollars less   → our code refunds 4 dollars
+Five kinds of customers:   45%  the receipt shows 4 dollars less   → our code refunds 4 dollars
+                           15%  buy something now, and then the same → our code refunds 4 dollars
                            10%  the receipt shows the same total   → rejected
                            10%  don't know the payment             → a person must decide
                            20%  only have a question
@@ -24,6 +25,7 @@ MINUTES = float(os.environ.get("MINUTES", 10))
 FIRST = int(os.environ.get("FIRST_USER", 1))
 LONGEST_WAIT = 20 * 60  # for one receipt
 YESTERDAY = time.strftime("%m/%d/%Y", time.gmtime(time.time() - 24 * 3600))
+TODAY = time.strftime("%m/%d/%Y", time.gmtime())
 
 seconds = defaultdict(list)  # step -> how long
 ends = Counter()  # how the disputes ended
@@ -97,27 +99,38 @@ class Customer:
                 raise Wrong("the receipt could not be checked")
         raise Wrong(f"{step}: no answer after {LONGEST_WAIT // 60} minutes")
 
+    async def buy(self):
+        """Buys one product, like any customer of the shop, and gives its total."""
+        await self.call("buy", "POST", "/purchases", json={"product_id": f"load-{random.randrange(20)}"})
+        waiting = [p for p in (await self.call("buy", "GET", "/state"))["purchases"] if p["status"] == "waiting"]
+        await self.call("pay", "POST", f"/purchases/{waiting[0]['id']}/pay", json={"card_id": "pm_pretend"})
+        return waiting[0]["total"]
+
     async def go(self):
-        kind = random.choices(("less", "same", "unknown", "question"), (60, 10, 10, 20))[0]
+        kind = random.choices(("less", "buyer", "same", "unknown", "question"), (45, 15, 10, 10, 20))[0]
+        day = YESTERDAY
+        if kind == "buyer":
+            self.total, day = await self.buy(), TODAY
+            await asyncio.sleep(random.uniform(1, 4))
         await self.call("new chat", "POST", "/chat/new")
         if kind == "question":
             await self.say("question", "How long do refunds take?", "From our rules")
             return "question answered"
-        await self.say("find payment", f"Pretend store, {YESTERDAY}, ${self.total:.2f}", "I found it")
+        await self.say("find payment", f"Pretend store, {day}, ${self.total:.2f}", "I found it")
         await asyncio.sleep(random.uniform(1, 4))
         if kind == "unknown":
             await self.say("decision", "I don't know this payment", "human agent")
             return "a person decides"
         await self.say("problem", "My receipt shows a lower total", "receipt")
-        total = self.total - (4 if kind == "less" else 0)
-        receipt = pdf(["Pretend store", f"Date: {YESTERDAY}", f"TOTAL {total:.2f}"])
+        total = self.total - (0 if kind == "same" else 4)
+        receipt = pdf(["Pretend store", f"Date: {day}", f"TOTAL {total:.2f}"])
         await self.call("upload", "POST", "/chat/files", files=[("files", ("receipt.pdf", receipt, "application/pdf"))])
         if kind == "same":
             await self.wait_for("receipt checked", "nothing to refund")
             return "rejected"
         await self.wait_for("receipt checked", "We refund the difference of $4.00")
         await self.wait_for("refund sent", "Done: we refunded $4.00")
-        return "refunded"
+        return "bought, then refunded" if kind == "buyer" else "refunded"
 
 
 async def one(web, number):
@@ -158,9 +171,9 @@ def report(took):
     done = sum(ends.values())
     print(f"\n===== DISPUTES: {done} in {MINUTES:g} minutes ({PER_HOUR:g} an hour), all finished after {took / 60:.1f} minutes. At most {most_open} at once\n")
     for end, count in ends.most_common():
-        print(f"  {end:20} {count}")
+        print(f"  {end:22} {count}")
     print(f"\n  {'seconds':20} {'middle':>8} {'95 of 100':>10} {'slowest':>8}")
-    for step in ("new chat", "find payment", "problem", "decision", "question", "upload", "receipt checked", "refund sent", "everything"):
+    for step in ("buy", "pay", "new chat", "find payment", "problem", "decision", "question", "upload", "receipt checked", "refund sent", "everything"):
         if times := sorted(seconds[step]):
             print(f"  {step:20} {times[len(times) // 2]:8.1f} {times[int(len(times) * 0.95)]:10.1f} {times[-1]:8.1f}")
     print("\n  Problems (customers tried again):" if problems else "\n  No problems.")
