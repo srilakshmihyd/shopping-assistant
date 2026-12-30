@@ -149,12 +149,18 @@ async def chat(request: Request):
         payment = re.search(r"Pretend store, (\d\d)/(\d\d)/(\d{4}), \$([\d.]+)", text)
         if payment:
             return say(json.dumps({"kind": "payment", "merchant": "Pretend store", "date": f"{payment[3]}-{payment[1]}-{payment[2]}", "amount": float(payment[4])}))
-        return say(json.dumps({"kind": "question", "question": text}))
+        return say(json.dumps({"kind": "past" if "last dispute" in text else "question", "question": text}))
     # GPT-OSS, working out an answer: first it searches, then it answers with what it found
     await think(1, 2.5)
     if last["role"] != "tool":
+        if "last dispute" in last["content"]:
+            return say(tool="past_disputes", values={"question": "the last dispute"})
         return say(tool="search_policy", values={"question": "How long do refunds take?"})
-    rules = json.loads(last["content"]).get("rules", [])
+    found = json.loads(last["content"])
+    if "disputes" in found:  # the memory
+        status = found["disputes"][0]["status"] if found["disputes"] else None
+        return say(tool="give_answer", values={"answer": f"Your last dispute is {status}." if status else None, "rules": [], "customer_data": True})
+    rules = found.get("rules", [])
     return say(tool="give_answer", values={"answer": "It takes some days." if rules else None, "rules": [rule["id"] for rule in rules[:1]], "customer_data": False})
 
 

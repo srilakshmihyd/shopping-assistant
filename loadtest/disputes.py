@@ -8,6 +8,7 @@ Five kinds of customers:   45%  the receipt shows 4 dollars less   → our code 
                            10%  the receipt shows the same total   → rejected
                            10%  don't know the payment             → a person must decide
                            20%  only have a question
+Half of them also ask something while they wait, or come back later and ask how it ended.
 """
 
 import asyncio
@@ -125,11 +126,16 @@ class Customer:
         total = self.total - (0 if kind == "same" else 4)
         receipt = pdf(["Pretend store", f"Date: {day}", f"TOTAL {total:.2f}"])
         await self.call("upload", "POST", "/chat/files", files=[("files", ("receipt.pdf", receipt, "application/pdf"))])
+        if random.random() < 0.5:  # people ask while they wait
+            await self.say("question meanwhile", "How long do refunds take?", "From our rules")
         if kind == "same":
             await self.wait_for("receipt checked", "nothing to refund")
             return "rejected"
         await self.wait_for("receipt checked", "We refund the difference of $4.00")
         await self.wait_for("refund sent", "Done: we refunded $4.00")
+        if random.random() < 0.5:  # and some come back later, in a new chat
+            await self.call("new chat", "POST", "/chat/new")
+            await self.say("asks about it later", "What happened with my last dispute?", "Your last dispute is refunded")
         return "bought, then refunded" if kind == "buyer" else "refunded"
 
 
@@ -173,7 +179,7 @@ def report(took):
     for end, count in ends.most_common():
         print(f"  {end:22} {count}")
     print(f"\n  {'seconds':20} {'middle':>8} {'95 of 100':>10} {'slowest':>8}")
-    for step in ("buy", "pay", "new chat", "find payment", "problem", "decision", "question", "upload", "receipt checked", "refund sent", "everything"):
+    for step in ("buy", "pay", "new chat", "find payment", "problem", "decision", "question", "upload", "question meanwhile", "receipt checked", "refund sent", "asks about it later", "everything"):
         if times := sorted(seconds[step]):
             print(f"  {step:20} {times[len(times) // 2]:8.1f} {times[int(len(times) * 0.95)]:10.1f} {times[-1]:8.1f}")
     print("\n  Problems (customers tried again):" if problems else "\n  No problems.")
