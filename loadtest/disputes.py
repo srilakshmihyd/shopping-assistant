@@ -59,8 +59,8 @@ def pdf(lines):
 class Customer:
     def __init__(self, web, number):
         self.web = web
-        self.cookies = {"session": f"load-{number % 2000 + 1}"}
-        self.total = 20.80 + 10 * (number // 2000 % 3)  # each customer has 3 payments (seed.py)
+        self.cookies = {"session": f"load-{number % 3000 + 1}"}
+        self.total = 20.80 + 10 * (number // 3000 % 3)  # each customer has 3 payments (seed.py)
 
     async def call(self, step, method, path, **more):
         """Like a person: when it says "please try again", they do, up to 5 times."""

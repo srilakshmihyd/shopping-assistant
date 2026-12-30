@@ -1,4 +1,4 @@
-"""Makes the pretend users: 2,000 accounts that are already signed in."""
+"""Makes the pretend users: 3,000 accounts that are already signed in."""
 
 import json
 import time
@@ -9,7 +9,7 @@ from db import create_tables, database
 from memory import create_checkpoint_tables
 from policy_tables import TABLES
 
-USERS = 2000
+USERS = 3000  # 1 to 2000 go shopping (users.js), 2001 to 3000 have a dispute (disputes.py)
 PRODUCTS = 20
 
 if get_setting("DB_NAME") != "shop_test":

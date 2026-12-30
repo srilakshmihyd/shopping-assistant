@@ -1,7 +1,7 @@
 #!/bin/bash
 # Load test of our own site: the same pods, machines, load balancer and database server.
 # In Cloud Shell:
-#   ./loadtest/run.sh start      put the site into test mode, with 2,000 pretend customers
+#   ./loadtest/run.sh start      put the site into test mode, with 3,000 pretend customers
 #   ./loadtest/run.sh watch      show live which pods and machines do the work (second tab)
 #   ./loadtest/run.sh smoke      10 customers for 1 minute: does everything work?
 #   ./loadtest/run.sh load       500 customers for 15 minutes: a normal busy day
@@ -9,7 +9,7 @@
 #   ./loadtest/run.sh stress     1,000 more every 3 minutes, up to 5,000: where is the limit?
 #   ./loadtest/run.sh soak       500 customers for an hour: does something slowly get worse?
 #   ./loadtest/run.sh disputes 500 20   customers with a dispute: 500 an hour, for 20 minutes (chat, receipt, decision, refund)
-#   ./loadtest/run.sh mixed 500 500 20  a normal day: 500 shoppers and 500 disputes an hour together, for 20 minutes
+#   ./loadtest/run.sh mixed 2000 500 20 a busy day: 2,000 shoppers, and 500 disputes an hour, for 20 minutes
 #   ./loadtest/run.sh chaos      break 24 things while 500 customers are shopping, and write a report (about an hour)
 #   ./loadtest/run.sh chaos agent    only the scenarios with "agent" in their name
 #   ./loadtest/run.sh all        smoke, spike, stress and chaos, one after another (about an hour and a half)
@@ -67,10 +67,10 @@ run-test() { # how many customers, seconds until all have arrived, seconds that 
 }
 
 start-disputes() { # how many an hour, for how many minutes
-  # Customers 1001 to 1900. (The shoppers of k6 come first in the list.) Each run takes the next ones,
+  # Customers 2001 to 3000, so they are never the same people as the shoppers. Each run takes the next ones,
   # because each pretend payment can be disputed only once.
   first=$(kubectl exec deployment/backend -- python -c "import db
-with db.reading() as d: print(d.execute('SELECT COALESCE(MAX(user_id), 1000) + 1 AS n FROM disputes WHERE user_id BETWEEN 1001 AND 1900').fetchone()['n'])")
+with db.reading() as d: print(d.execute('SELECT COALESCE(MAX(user_id), 2000) + 1 AS n FROM disputes WHERE user_id > 2000').fetchone()['n'])")
   save-files
   kubectl delete job disputes --ignore-not-found
   sed -e "s|HOW_MANY|$1|" -e "s|HOW_LONG|$2|" -e "s|WHO_FIRST|$first|" -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" \
@@ -90,9 +90,10 @@ show-size() { # every 30 seconds: how many pods, rooms and machines
 
 mixed() { # shoppers at the same time, disputes an hour, minutes
   shoppers=$(mktemp)
-  run-test "$1" 60 $(($3 * 60 + 240)) > "$shoppers" 2>&1 &
-  echo "$1 shoppers are coming, and with them customers with a dispute."
-  sleep 60
+  arrive=$(($1 * 60 / 500)) # 500 more every minute, like a day that gets busy
+  run-test "$1" "$arrive" $(($3 * 60 + 240)) > "$shoppers" 2>&1 &
+  echo "$1 shoppers are coming within $((arrive / 60)) minutes. Then come the customers with a dispute."
+  sleep $((arrive + 20))
   disputes "$2" "$3" || true
   echo "What the shoppers saw:"
   kubectl exec job/k6 -c k6 -- kill -INT 1 || true
@@ -182,7 +183,7 @@ case "${1:-}" in
     for ((size = 1000; size <= most; size += 1000)); do stages+="60s:$size 120s:$size "; done
     STAGES="${stages% }" STEP=1000 run-test "$most" $((most / 1000 * 180 - 120)) 120
     ;;
-  mixed) mixed "${2:-500}" "${3:-500}" "${4:-20}" ;;
+  mixed) mixed "${2:-2000}" "${3:-500}" "${4:-20}" ;;
   disputes) disputes "${2:-500}" "${3:-20}" ;;
   chaos) chaos "${@:2}" ;;
   all)
