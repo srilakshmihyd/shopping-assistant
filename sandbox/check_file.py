@@ -74,6 +74,24 @@ def clean(photo):
     return Image.alpha_composite(page, photo).convert("RGB")
 
 
+def straighten(photo):
+    """Turns a crooked photo, so the lines of text lie flat. Otherwise a price can seem to belong to the line above."""
+    small = ImageOps.autocontrast(ImageOps.grayscale(photo))
+    small.thumbnail((700, 700))
+
+    def flatness(angle):
+        # Every row of pixels becomes one number. With flat lines, text rows and empty rows are very different.
+        turned = small.rotate(angle, resample=Image.BILINEAR, fillcolor=small.getpixel((0, 0)))
+        rows = list(turned.resize((1, turned.height), Image.BOX).getdata())
+        return sum((a - b) ** 2 for a, b in zip(rows, rows[1:]))
+
+    best = max(range(-20, 21), key=flatness)
+    best = max((best + step / 4 for step in range(-4, 5)), key=flatness)
+    if abs(best) < 1 or flatness(best) < 1.3 * flatness(0):
+        return photo  # it is straight already, or we aren't sure
+    return photo.rotate(best, resample=Image.BICUBIC, expand=True, fillcolor=photo.getpixel((0, 0)))
+
+
 def read_text(photo):
     gray = ImageOps.autocontrast(ImageOps.grayscale(photo))
     done = subprocess.run(["tesseract", "stdin", "stdout"], input=to_bytes(gray, "PNG"), capture_output=True, timeout=60, check=True)
@@ -88,7 +106,7 @@ def to_bytes(photo, kind):
 
 def check(path):
     try:
-        photos = [clean(page) for page in open_pages(path)]
+        photos = [straighten(clean(page)) for page in open_pages(path)]
     except Rejected:
         raise
     except Exception:  # broken, locked with a password, or made to confuse us
