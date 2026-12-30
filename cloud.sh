@@ -159,9 +159,9 @@ morning() {
   done
   cluster-connect
   kubectl annotate scaledobject --all autoscaling.keda.sh/paused-replicas-
-  kubectl scale deployment website backend --replicas=2
-  kubectl scale deployment worker pretend-store redis grafana prometheus tools --replicas=1
-  for part in redis tools backend website worker pretend-store; do
+  kubectl scale deployment website backend agent tools --replicas=2
+  kubectl scale deployment worker receipts pretend-store redis grafana prometheus --replicas=1
+  for part in redis tools agent backend website worker receipts pretend-store; do
     kubectl rollout status "deployment/$part" --timeout=10m
   done
   echo "Good morning! Your shop is open."
@@ -210,12 +210,15 @@ evidence-storage() {
 }
 
 SANDBOX_ZONE=us-central1-a
+SANDBOX_MACHINES=4  # at most. Google adds one when a locked room finds no space, and removes it later
 SANDBOX_KUBE=$HOME/.kube/sandbox  # its own file, so a command for one cluster never hits the other
 
 ## sandbox-on: create the cluster with the locked rooms, and connect it to the shop (COSTS MONEY)
 sandbox-on() {
   if gcloud container clusters describe sandbox --zone="$SANDBOX_ZONE" >/dev/null 2>&1; then
     KUBECONFIG=$SANDBOX_KUBE gcloud container clusters get-credentials sandbox --zone="$SANDBOX_ZONE"
+    gcloud container clusters update sandbox --zone="$SANDBOX_ZONE" --node-pool=default-pool \
+      --enable-autoscaling --min-nodes=1 --max-nodes="$SANDBOX_MACHINES"
   else
     ask "This creates a second cluster that costs about 4 dollars a day until you run sandbox-off."
     nodes="sandbox-nodes@$PROJECT.iam.gserviceaccount.com"
@@ -229,7 +232,7 @@ sandbox-on() {
       --member="serviceAccount:$nodes" --role=roles/artifactregistry.reader >/dev/null
     # Ubuntu, because OpenShell needs Landlock, and Google's own Linux doesn't have it.
     KUBECONFIG=$SANDBOX_KUBE gcloud container clusters create sandbox --zone="$SANDBOX_ZONE" \
-      --num-nodes=1 --machine-type=e2-standard-2 --disk-size=50 --image-type=UBUNTU_CONTAINERD \
+      --num-nodes=1 --enable-autoscaling --min-nodes=1 --max-nodes="$SANDBOX_MACHINES" --machine-type=e2-standard-2 --disk-size=50 --image-type=UBUNTU_CONTAINERD \
       --enable-ip-alias --enable-dataplane-v2 --workload-pool="$PROJECT.svc.id.goog" --service-account="$nodes"
   fi
 
@@ -251,7 +254,7 @@ sandbox-on() {
   [ -n "$shop_pods" ] || { echo "I can't find the shop's cluster."; exit 1; }
   sed "s|SHOP_PODS|\"$shop_pods\"|" sandbox/openshell-private.yaml | sandbox-kubectl apply -f -
 
-  # The worker needs OpenShell's certificate, to know that it talks to the right one.
+  # The receipts pods need OpenShell's certificate, to know that it talks to the right one.
   certificate=$(mktemp)
   sandbox-kubectl get secret openshell-client-tls -n openshell -o jsonpath='{.data.ca\.crt}' | base64 -d > "$certificate"
   kubectl create configmap openshell-ca --from-file=ca.crt="$certificate" --dry-run=client -o yaml | kubectl apply -f -

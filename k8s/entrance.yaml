@@ -10,7 +10,7 @@ spec:
   addresses:
     - {type: NamedAddress, value: shop-ip}
 ---
-# Where each request goes: open pages and /api to the backend, everything else to the website.
+# Where each request goes: the chat to the agent, open pages and /api to the backend, everything else to the website.
 kind: HTTPRoute
 apiVersion: gateway.networking.k8s.io/v1
 metadata:
@@ -23,6 +23,10 @@ spec:
         - path: {type: PathPrefix, value: /api/events}
       backendRefs:
         - {name: backend-events, port: 8000}
+    - matches:
+        - path: {type: PathPrefix, value: /api/chat}
+      backendRefs:
+        - {name: agent, port: 8000}
     - matches:
         - path: {type: PathPrefix, value: /api}
       backendRefs:
@@ -56,15 +60,37 @@ spec:
   targetRefs:
     - {group: "", kind: Service, name: backend}
     - {group: "", kind: Service, name: backend-events}
+    - {group: "", kind: Service, name: agent}
 ---
-# Clicks: wait up to 3 minutes, because 4 receipts of 10 MB take long on a slow connection.
+# The chat: wait up to 3 minutes, because 4 receipts of 10 MB take long on a slow connection.
+kind: GCPBackendPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: agent-timeout
+spec:
+  default:
+    timeoutSec: 180
+  targetRef: {group: "", kind: Service, name: agent}
+---
+kind: HealthCheckPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: agent-health
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: {port: 8000, requestPath: /api/health}
+  targetRef: {group: "", kind: Service, name: agent}
+---
+# Clicks: wait up to 60 seconds, because one search can take more than 30.
 kind: GCPBackendPolicy
 apiVersion: networking.gke.io/v1
 metadata:
   name: backend-timeout
 spec:
   default:
-    timeoutSec: 180
+    timeoutSec: 60
   targetRef: {group: "", kind: Service, name: backend}
 ---
 # Open pages listen for up to an hour, and then the browser connects again by itself.

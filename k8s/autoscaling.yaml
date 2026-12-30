@@ -11,7 +11,9 @@ spec:
   scaleTargetRef: {name: backend}
   # New pods can wait 2 minutes for space on a machine. 4 pods can carry a sudden crowd until then.
   minReplicaCount: 4
-  maxReplicaCount: 15  # each uses up to 4 of the database's 100 connections
+  # The database allows 100 connections for everybody, also when all are at their maximum:
+  # backend 13 x 4, worker 5 x 2, agent 4 x 3, receipts 4 x 2, tools 3 x 2 = 88
+  maxReplicaCount: 13
   pollingInterval: 15
   advanced:
     horizontalPodAutoscalerConfig: {name: backend}
@@ -21,7 +23,7 @@ spec:
     - type: prometheus
       metadata:
         serverAddress: http://prometheus.default:9090
-        query: sum(rate(shop_request_seconds_count[1m]))
+        query: sum(rate(shop_request_seconds_count{job="backend"}[1m]))
         threshold: "7"
     - type: cpu
       metricType: Utilization
@@ -43,6 +45,60 @@ spec:
     # The same line during a load test, which uses the test database.
     - type: redis-streams
       metadata: {address: "redis.default:6379", stream: "jobs:shop_test", streamLength: "20"}
+---
+# KEDA: how many AGENT pods. An agent mostly waits for the model, so its CPU is quiet even when
+# it is full. That's why we count the messages that are being answered.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: agent
+spec:
+  scaleTargetRef: {name: agent}
+  minReplicaCount: 2
+  maxReplicaCount: 4
+  pollingInterval: 15
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.default:9090
+        query: sum(last_over_time(agent_chats_in_progress{job="agent"}[45s]))
+        threshold: "15"
+    - type: cpu
+      metricType: Utilization
+      metadata: {value: "60"}
+---
+# KEDA: how many RECEIPTS pods. Each one checks 4 uploads at once.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: receipts
+spec:
+  scaleTargetRef: {name: receipts}
+  minReplicaCount: 1
+  maxReplicaCount: 4  # 16 uploads at once. More only makes sense with more machines for the locked rooms
+  pollingInterval: 15
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.default:9090
+        # Every pod sees the same line of uploads, so "max" and not "sum".
+        query: max(last_over_time(agent_uploads_waiting{job="receipts"}[45s]))
+        threshold: "4"
+---
+# HPA: how many TOOLS pods, by CPU. Two at least, so one can fail.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: tools
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: tools}
+  minReplicas: 2
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 60}
 ---
 # HPA, the simple autoscaler: how many WEBSITE pods, by CPU.
 apiVersion: autoscaling/v2

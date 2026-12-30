@@ -4,7 +4,7 @@ kind: Deployment
 metadata:
   name: tools
 spec:
-  replicas: 1
+  # No "replicas" here: k8s/autoscaling.yaml decides how many.
   progressDeadlineSeconds: 240  # give up after 4 minutes, not 10
   strategy:
     rollingUpdate: {maxSurge: 1, maxUnavailable: 0}  # the new one starts before the old one stops
@@ -24,7 +24,7 @@ spec:
           envFrom:
             - secretRef: {name: shop-secrets}
           env:
-            - {name: DB_POOL_SIZE, value: "3"}
+            - {name: DB_POOL_SIZE, value: "2"}
             - {name: METRICS_PORT, value: "9100"}
           resources:
             requests: {cpu: 250m, memory: 512Mi}
@@ -42,7 +42,17 @@ spec:
   ports:
     - port: 8002
 ---
-# Only the backend may talk to it. It also needs a signed pass, so there are two locks.
+# When Google updates its machines, at least one tools pod stays.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: tools
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: tools}
+---
+# Only the agent may talk to it. It also needs a signed pass, so there are two locks.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -53,6 +63,9 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
+        - podSelector:
+            matchLabels: {app: agent}
+        # The backend still knows the chat too, for the minutes until the entrance sends it to the agent.
         - podSelector:
             matchLabels: {app: backend}
       ports:

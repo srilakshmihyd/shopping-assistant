@@ -9,7 +9,7 @@ metadata:
     networking.gke.io/load-balancer-type: Internal
 spec:
   type: LoadBalancer
-  loadBalancerIP: 10.128.15.200  # reserved by ./cloud.sh sandbox-on; also in k8s/worker.yaml
+  loadBalancerIP: 10.128.15.200  # reserved by ./cloud.sh sandbox-on; also in k8s/receipts.yaml
   loadBalancerSourceRanges: [SHOP_PODS]
   selector:
     app.kubernetes.io/name: openshell

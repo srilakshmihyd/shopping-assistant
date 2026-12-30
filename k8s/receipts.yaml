@@ -1,0 +1,47 @@
+# Checks the receipts that customers upload (backend/receipts.py). How many pods: k8s/autoscaling.yaml.
+# The same image as the backend, with a different start command.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: receipts
+spec:
+  selector:
+    matchLabels: {app: receipts}
+  template:
+    metadata:
+      labels: {app: receipts}
+    spec:
+      # Checking receipts can take minutes. When stopping, finish the ones in our hands.
+      terminationGracePeriodSeconds: 600
+      # OpenShell runs in the other cluster. This is its private address (./cloud.sh sandbox-on).
+      hostAliases:
+        - {ip: 10.128.15.200, hostnames: [openshell.openshell.svc.cluster.local]}
+      volumes:
+        - name: openshell
+          projected:
+            sources:
+              # Our pass. Kubernetes renews it by itself.
+              - serviceAccountToken: {audience: openshell-cli, expirationSeconds: 3600, path: token}
+              # To check that we really talk to our OpenShell.
+              - configMap: {name: openshell-ca, optional: true}
+      containers:
+        - name: receipts
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
+          command: ["python", "receipts.py"]
+          ports:
+            - {containerPort: 9100, name: metrics}  # numbers for the dashboard and for KEDA
+          envFrom:
+            - secretRef: {name: shop-secrets}
+          env:
+            - {name: REDIS_URL, value: "redis://redis:6379"}
+            - {name: DB_POOL_SIZE, value: "2"}
+            - {name: METRICS_PORT, value: "9100"}
+            - {name: EVIDENCE_BUCKET, value: "deplymentagent-evidence"}
+            - {name: EVIDENCE_IMAGE, value: "us-central1-docker.pkg.dev/deplymentagent/shop/evidence:VERSION"}
+            - {name: OPENSHELL_ADDRESS, value: "openshell.openshell.svc.cluster.local:8080"}
+            - {name: OPENSHELL_CA, value: /openshell/ca.crt}
+            - {name: OPENSHELL_TOKEN_FILE, value: /openshell/token}
+          volumeMounts:
+            - {name: openshell, mountPath: /openshell, readOnly: true}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}  # 4 uploads of 40 MB at once

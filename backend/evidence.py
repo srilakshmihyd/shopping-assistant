@@ -15,6 +15,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
+from google.protobuf.struct_pb2 import Struct
 from openshell import SandboxClient, TlsConfig
 from openshell._proto.openshell_pb2 import SandboxSpec, SandboxTemplate
 from openshell._proto.sandbox_pb2 import FilesystemPolicy, LandlockPolicy, SandboxPolicy
@@ -91,9 +92,17 @@ def connect():
     )
 
 
+def room_size():
+    """What one box needs. When no machine has that much left, the box waits, and Google adds a machine.
+    Without this, too many boxes on one machine would run out of memory. The malware list alone needs over 1 GB."""
+    size = Struct()
+    size.update({"requests": {"cpu": "300m", "memory": "1700Mi"}, "limits": {"memory": "3Gi"}})
+    return size
+
+
 def box_rules():
     return SandboxSpec(
-        template=SandboxTemplate(image=get_setting("EVIDENCE_IMAGE")),
+        template=SandboxTemplate(image=get_setting("EVIDENCE_IMAGE"), resources=room_size()),
         policy=SandboxPolicy(
             version=1,
             # No network rules: OpenShell blocks everything that isn't allowed here.
@@ -115,7 +124,7 @@ def open_in_box(files):
         with closing(connect()) as client:
             try:
                 client.create(workspace=SPACE, name=name, spec=box_rules())
-                client.wait_ready(name, workspace=SPACE, timeout_seconds=180)
+                client.wait_ready(name, workspace=SPACE, timeout_seconds=420)  # a new machine takes some minutes
                 for path, data in zip(paths, files):
                     for start in range(0, len(data), PART):
                         run(client, name, ["sh", "-c", f"cat >> {path}"], stdin=data[start : start + PART], timeout_seconds=30)

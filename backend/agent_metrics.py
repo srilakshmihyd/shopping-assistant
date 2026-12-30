@@ -1,10 +1,10 @@
 """Numbers about the agent, for the dashboard "Agent" (k8s/agent-dashboard.yaml).
 
 The tokens and calls also tell us what we would need to run the models ourselves.
-Three programs count here: the backend, the worker and the tool server. Prometheus adds them up.
+The agent, the receipts, the tools and the worker count here. Prometheus adds them up.
 """
 
-from prometheus_client import Counter, Histogram, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 from config import get_setting
 
@@ -21,6 +21,9 @@ TOOLS = Counter("agent_tool_calls", "Tools that the model chose", ["tool", "resu
 ROUNDS = Histogram("agent_rounds", "Rounds of thinking for one question", buckets=(1, 2, 3, 4, 5, 6, 7))
 DECISIONS = Counter("agent_decisions", "Decisions about disputes", ["result", "by"])
 RECEIPTS = Counter("agent_receipts", "Uploaded files", ["result"])
+CHATS = Gauge("agent_chats_in_progress", "Messages that are being answered right now")  # KEDA looks at it
+UPLOADS_WAITING = Gauge("agent_uploads_waiting", "Uploads that wait, or are being checked")  # KEDA looks at it
+UPLOADS_IN_HAND = Gauge("agent_uploads_in_hand", "Uploads that this pod is checking")
 RECEIPT_SECONDS = Histogram("agent_receipt_seconds", "How long an upload is checked", buckets=SECONDS)
 
 # Prometheus sees only changes. So the important lines must start at 0, or it misses the first one.

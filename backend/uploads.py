@@ -1,7 +1,7 @@
 """Receipts that customers upload in the help chat.
 
    1. receive   the backend puts the files in a private bucket, and one row in the table "uploads"
-   2. take      a worker takes the next row
+   2. take      a receipts pod takes the next row
    3. check     the locked box and Qwen read the files (see evidence.py), and we compare them with the payment
    4. finish    the answer appears in the chat
 
@@ -28,7 +28,7 @@ from db import database, reading
 from purchases import get_items
 
 MOST_TRIES = 5
-TOO_LONG = 10 * 60  # seconds. Then the worker that took it must have crashed
+TOO_LONG = 20 * 60  # seconds. Then the pod that took it must have crashed
 
 REASONS = {
     "malware": "this file is not safe, so I didn't open it.",
@@ -87,7 +87,13 @@ def add_message(db, chat_id, sender, text):
     db.execute("INSERT INTO chat_messages (chat_id, sender, text, created_at) VALUES (%s, %s, %s, %s)", (chat_id, sender, text, time.time()))
 
 
-# 2. Take (worker)
+# 2. Take (receipts.py)
+
+
+def how_many():
+    """Waiting, or being checked. Not the ones that failed and wait for their next try much later."""
+    with reading() as db:
+        return db.execute("SELECT COUNT(*) AS n FROM uploads WHERE status IN ('waiting', 'checking')").fetchone()["n"]
 
 
 def take():
@@ -102,7 +108,7 @@ def take():
         ).fetchone()
 
 
-# 3. Check (worker)
+# 3. Check (receipts.py)
 
 
 async def check(upload):
@@ -197,7 +203,7 @@ def same_day(said, day):
         return False
 
 
-# 4. Finish (worker)
+# 4. Finish (receipts.py)
 
 
 def try_later(upload):

@@ -60,7 +60,7 @@ steps:
         sed -i "s/:VERSION/:$SHORT_SHA/" k8s/*.yaml
         kubectl delete job load-policies --ignore-not-found  # a finished job can't be changed, only replaced
         kubectl apply -f k8s/
-        for part in website backend worker pretend-store tools; do
+        for part in website backend worker pretend-store tools agent receipts; do
           kubectl rollout status deployment/$$part --timeout=10m
         done
         # The site is updated now. This only tells us if the rules were loaded too.

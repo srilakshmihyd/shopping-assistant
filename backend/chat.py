@@ -58,8 +58,9 @@ async def send_message(message: Message, user=Depends(require_user)):
     chat = await asyncio.to_thread(find_chat, user["id"]) or await asyncio.to_thread(new_chat, user["id"])
     start = time.time()
     try:
-        async with asyncio.timeout(MOST_SECONDS):
-            reply = await agent.reply_to(user["id"], chat["id"], chat["messages"], message.text)
+        with agent_metrics.CHATS.track_inprogress():
+            async with asyncio.timeout(MOST_SECONDS):
+                reply = await agent.reply_to(user["id"], chat["id"], chat["messages"], message.text)
     except TimeoutError:
         agent_metrics.ANSWERS.labels("research", "too_slow").inc()
         print("Chat: too slow", flush=True)

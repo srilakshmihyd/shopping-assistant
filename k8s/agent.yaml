@@ -1,0 +1,68 @@
+# The help agent: chat, LangGraph and the MCP client (backend/agent_app.py). How many pods: k8s/autoscaling.yaml.
+# The same image as the backend, with a different start command.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent
+spec:
+  strategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: agent}
+  template:
+    metadata:
+      labels: {app: agent}
+    spec:
+      terminationGracePeriodSeconds: 75
+      topologySpreadConstraints:
+        # When possible in different zones, so one failure doesn't stop the chat.
+        - topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          maxSkew: 1
+          labelSelector:
+            matchLabels: {app: agent}
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: agent
+          image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
+          # One answer can take 45 seconds. When stopping, let customers get theirs.
+          command: ["uvicorn", "agent_app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "50"]
+          ports:
+            - containerPort: 8000
+            - {containerPort: 9100, name: metrics}  # numbers for the dashboard and for KEDA
+          envFrom:
+            - secretRef: {name: shop-secrets}
+          env:
+            - {name: REDIS_URL, value: "redis://redis:6379"}
+            - {name: DB_POOL_SIZE, value: "3"}
+            - {name: METRICS_PORT, value: "9100"}
+            - {name: TOOLS_URL, value: "http://tools:8002/mcp"}
+            - {name: EVIDENCE_BUCKET, value: "deplymentagent-evidence"}
+            - {name: TRACE_PROJECT, value: "deplymentagent"}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8000}
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep: {seconds: 15}  # first the load balancer stops sending visitors here
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent
+spec:
+  selector: {app: agent}
+  ports:
+    - port: 8000
+---
+# When Google updates its machines, at least one agent pod stays.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: agent
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: agent}

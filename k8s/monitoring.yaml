@@ -1114,7 +1114,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "vector(15)",
+         "expr": "vector(13)",
          "legendFormat": "highest allowed",
          "interval": "15s"
         }

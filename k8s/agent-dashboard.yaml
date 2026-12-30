@@ -13,6 +13,26 @@ spec:
 apiVersion: monitoring.googleapis.com/v1
 kind: PodMonitoring
 metadata:
+  name: agent
+spec:
+  selector:
+    matchLabels: {app: agent}
+  endpoints:
+    - {port: metrics, interval: 15s}
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: receipts
+spec:
+  selector:
+    matchLabels: {app: receipts}
+  endpoints:
+    - {port: metrics, interval: 15s}
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
   name: tools
 spec:
   selector:

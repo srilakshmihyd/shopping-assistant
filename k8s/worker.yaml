@@ -12,19 +12,6 @@ spec:
     metadata:
       labels: {app: worker}
     spec:
-      # Checking receipts can take minutes. When stopping, finish the one in our hands.
-      terminationGracePeriodSeconds: 180
-      # OpenShell runs in the other cluster. This is its private address (./cloud.sh sandbox-on).
-      hostAliases:
-        - {ip: 10.128.15.200, hostnames: [openshell.openshell.svc.cluster.local]}
-      volumes:
-        - name: openshell
-          projected:
-            sources:
-              # Our pass. Kubernetes renews it by itself.
-              - serviceAccountToken: {audience: openshell-cli, expirationSeconds: 3600, path: token}
-              # To check that we really talk to our OpenShell.
-              - configMap: {name: openshell-ca, optional: true}
       containers:
         - name: worker
           image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
@@ -38,12 +25,5 @@ spec:
             - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
             - {name: DB_POOL_SIZE, value: "2"}
             - {name: METRICS_PORT, value: "9100"}
-            - {name: EVIDENCE_BUCKET, value: "deplymentagent-evidence"}
-            - {name: EVIDENCE_IMAGE, value: "us-central1-docker.pkg.dev/deplymentagent/shop/evidence:VERSION"}
-            - {name: OPENSHELL_ADDRESS, value: "openshell.openshell.svc.cluster.local:8080"}
-            - {name: OPENSHELL_CA, value: /openshell/ca.crt}
-            - {name: OPENSHELL_TOKEN_FILE, value: /openshell/token}
-          volumeMounts:
-            - {name: openshell, mountPath: /openshell, readOnly: true}
           resources:
             requests: {cpu: 250m, memory: 512Mi}
