@@ -53,14 +53,26 @@ async def post(which, path, body, waits=(1, 3, 9)):
         agent_metrics.MODEL_SECONDS.labels(which).observe(time.perf_counter() - start)
 
 
+OPENROUTER = "https://openrouter.ai/api/v1"
+
+
+def address(which):
+    return get_setting(f"{which}_URL", OPENROUTER)
+
+
+def key(which):
+    """Our own GPU server has its own password (BRAIN_KEY, QWEN_KEY). The OpenRouter key goes only to OpenRouter."""
+    return get_setting("OPENROUTER_API_KEY" if address(which) == OPENROUTER else f"{which}_KEY")
+
+
 async def try_to_post(which, path, body, waits):
     """If it fails for a moment, we wait and try again."""
     async with web_client(timeout=60) as client:
         for wait in (*waits, None):
             try:
                 response = await client.post(
-                    get_setting(f"{which}_URL", "https://openrouter.ai/api/v1") + path,
-                    headers={"Authorization": f"Bearer {get_setting('OPENROUTER_API_KEY', '')}"},
+                    address(which) + path,
+                    headers={"Authorization": f"Bearer {key(which)}"} if key(which) else {},
                     json={"model": get_setting(f"{which}_MODEL", MODELS[which]), **body},
                 )
             except httpx.TransportError:  # no connection, or no answer in time
@@ -98,8 +110,9 @@ async def ask_with_tools(which, messages, tools, max_tokens=4000):
         message = await send(which, {"messages": messages, "max_tokens": max_tokens, **({"tools": tools} if tools else {})})
     except Exception as error:
         raise ModelError(f"{which} did not answer: {type(error).__name__} {getattr(getattr(error, 'response', None), 'status_code', '')}") from error
-    # Its own thoughts go back to it in the next round, so it doesn't lose the thread.
-    return {"role": "assistant", **{name: message[name] for name in ("content", "tool_calls", "reasoning_details") if message.get(name)}}
+    # Its own thoughts go back to it in the next round, so it doesn't lose the thread. vLLM and OpenRouter have different names for them.
+    thoughts = "reasoning_details" if address(which) == OPENROUTER else "reasoning"
+    return {"role": "assistant", **{name: message[name] for name in ("content", "tool_calls", thoughts) if message.get(name)}}
 
 
 DIMENSIONS = 1024  # numbers per text. This model can give 4096, but the first 1024 say almost as much
