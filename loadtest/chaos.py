@@ -21,7 +21,7 @@ from pathlib import Path
 SITE = f"http://{os.environ['ENTRANCE']}"
 SPEED = float(os.environ.get("SPEED", 1))  # only for trying out this script
 REPORT = Path(__file__).parent / "chaos-report.md"
-PARTS = ["backend", "website", "worker", "pretend-store", "redis"]
+PARTS = ["backend", "website", "worker", "pretend-store", "redis", "agent", "tools", "receipts"]
 SHOP = f"app in ({', '.join(PARTS)})"
 
 
@@ -92,6 +92,7 @@ def switch_everything_on():
     for part in ("redis", "pretend-store"):
         kubectl("scale", "deployment", part, "--replicas=1", must_work=False)
     kubectl("annotate", "scaledobject", "worker", "autoscaling.keda.sh/paused-replicas-", must_work=False)
+    guard(1, must_work=False)
     for machine in list(closed_machines):
         kubectl("uncordon", machine, must_work=False)
         closed_machines.discard(machine)
@@ -162,6 +163,64 @@ def status_of(user, purchase):
 
 def times_charged(purchase):
     return sum(charge["purchase"] == purchase for charge in outside("/book")["charges"])
+
+
+# ---------- Disputes ----------
+
+
+def guard(copies, must_work=True):
+    """OpenShell, which opens the locked rooms. It lives in the other cluster."""
+    kubectl("--kubeconfig", os.path.expanduser("~/.kube/sandbox"), "scale", "statefulset", "openshell", "-n", "openshell", f"--replicas={copies}", must_work=must_work)
+
+
+def say(user, text, timeout=50):
+    """One message in the help chat. Gives (status, answer)."""
+    status, answer = ask("/api/chat", user, "POST", {"text": text}, timeout)
+    return status, (answer or {}).get("messages", [{}])[-1].get("text", "")
+
+
+def say_until_it_works(user, text, tries=8):
+    for _ in range(tries):
+        status, answer = say(user, text)
+        if status == 200:
+            return answer
+        wait(5)
+    raise RuntimeError(f"the chat did not answer: {status}")
+
+
+def upload(user, total):
+    """Sends a receipt, as a browser would."""
+    from disputes import YESTERDAY, pdf
+
+    body = (b'--x\r\nContent-Disposition: form-data; name="files"; filename="receipt.pdf"\r\nContent-Type: application/pdf\r\n\r\n'
+            + pdf(["Pretend store", f"Date: {YESTERDAY}", f"TOTAL {total:.2f}"]) + b"\r\n--x--\r\n")
+    headers = {"Cookie": f"session=load-{user}", "Content-Type": "multipart/form-data; boundary=x"}
+    urllib.request.urlopen(urllib.request.Request(SITE + "/api/chat/files", body, headers, method="POST"), timeout=60).read()
+
+
+def open_dispute(user, send_receipt=True):
+    """A customer whose receipt shows 4 dollars less than we charged."""
+    from disputes import YESTERDAY
+
+    ask("/api/chat/new", user, "POST")
+    if "I found it" not in say_until_it_works(user, f"Pretend store, {YESTERDAY}, $20.80"):
+        raise RuntimeError("the payment was not found")
+    say_until_it_works(user, "My receipt shows a lower total")
+    if send_receipt:
+        upload(user, 16.80)
+
+
+def refunded(user, minutes=12):
+    """Waits until the customer has read that the money is back. True if it was exactly one time."""
+    ended = time.time() + minutes * 60 / SPEED
+    while time.time() < ended:
+        _, chat = ask("/api/chat", user)
+        texts = [message["text"] for message in (chat or {}).get("messages", [])]
+        times = sum("Done: we refunded $4.00" in text for text in texts)
+        if times:
+            return times == 1
+        wait(5)
+    return False
 
 
 # ---------- What we break ----------
@@ -422,7 +481,132 @@ class Everything(Scenario):
     def break_it(self): delete(SHOP)
 
 
-SCENARIOS = [OneBackend, AllBackends, AllWebsites, Machine, WorkersDie, NoWorkers, NoRedis, NoStore, StoreRepeats,
+class AgentDies(Scenario):
+    name = "ALL agent pods crash while they answer"
+    real_life = "A bug, or a bad version of the agent"
+    expected = "The shop notices nothing. The customer sends the message again, and the chat goes on where it was"
+    broken_for = 60
+
+    def break_it(self):
+        from disputes import YESTERDAY
+
+        ask("/api/chat/new", 1920, "POST")
+        say_until_it_works(1920, f"Pretend store, {YESTERDAY}, $20.80")
+        with ThreadPoolExecutor(1) as customer:
+            answer = customer.submit(say, 1920, "How long do refunds take?")
+            time.sleep(1.5)
+            delete("app=agent")
+            self.first = answer.result()[0]
+
+    def check(self):
+        again = say_until_it_works(1920, "My receipt shows a lower total", tries=20)
+        return [("receipt" in again, f"the chat still knows the payment (the message during the crash got: {self.first or 'no answer'})")]
+
+
+class ToolsDie(Scenario):
+    name = "ALL tools pods of the agent are gone"
+    real_life = "The tool server has a bug"
+    expected = "The shop notices nothing. The chat says clearly that it must be tried again"
+    broken_for = 5
+    calm_after = 60
+
+    def break_it(self):
+        delete("app=tools")
+        self.answers = [say(1921, "How long do refunds take?")[0]]
+
+    def check(self): return [(self.answers[0] in (200, 502, 504), f"a clear answer, not a crash (it said {self.answers[0]})")]
+    def check_after(self): return [("From our rules" in say_until_it_works(1921, "How long do refunds take?", 20), "asking again works")]
+
+
+class ReceiptsDie(Scenario):
+    name = "The receipts pods crash while they check a file"
+    real_life = "Out of memory, or a machine fails"
+    expected = "Another pod checks the file again later. The customer waits longer, but gets the money"
+    broken_for = 10
+    calm_after = 10
+
+    def break_it(self):
+        open_dispute(1922)
+        wait(12)
+        delete("app=receipts")
+
+    # A crashed upload is taken again after 20 minutes. So we only look that it isn't lost, and the audit does the rest.
+    def check(self):
+        left = python_in("backend", "import db, json\nwith db.reading() as d: print(json.dumps(d.execute(\"SELECT status, tries FROM uploads WHERE user_id = 1922 ORDER BY id DESC LIMIT 1\").fetchone()))")
+        return [(left["status"] in ("waiting", "checking", "done"), f"the upload is not lost ({left['status']}, try {left['tries']})")]
+
+
+class RoomsClosed(Scenario):
+    name = "The locked rooms for receipts are closed"
+    real_life = "OpenShell crashes, or the second cluster has a problem"
+    expected = "Uploads wait and are tried again. The shop and the chat go on"
+    broken_for = 45
+    calm_after = 20
+
+    def break_it(self):
+        guard(0)
+        wait(10)
+        open_dispute(1923)
+
+    def check(self): return [("From our rules" in say_until_it_works(1924, "How long do refunds take?"), "the chat still answers questions")]
+    def repair(self): guard(1)
+    def check_after(self): return [(refunded(1923), "after the repair, the receipt was checked and the money came back once")]
+
+
+class RefundWorkerDies(Scenario):
+    name = "Workers die while they send a refund of a dispute, 3 times"
+    real_life = "A crash between Stripe and our database"
+    expected = "The money goes back exactly once"
+    broken_for = 5
+
+    def break_it(self):
+        people = range(1925, 1928)
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(open_dispute, people))
+        for _ in range(9):
+            delete("app=worker")
+            wait(20)
+        self.people = people
+
+    def check_after(self): return [(all(refunded(user) for user in self.people), "3 customers got their money, each exactly once")]
+
+
+class ModelsBusy(Scenario):
+    name = "The AI provider says \"too busy\" to every fourth call"
+    real_life = "A rush at the provider"
+    expected = "The agent tries again by itself. Answers are slower"
+    broken_for = 5
+
+    def break_it(self):
+        outside("/control?models=busy", "POST")
+        with ThreadPoolExecutor(10) as people:
+            self.answers = list(people.map(lambda user: say(user, "How long do refunds take?")[0], range(1930, 1940)))
+
+    def check(self): return [(self.answers.count(200) >= 8, f"{self.answers.count(200)} of 10 customers got an answer at the first try")]
+    def repair(self): outside("/control", "POST")
+
+
+class ModelsDown(Scenario):
+    name = "The AI provider is down"
+    real_life = "The provider has a problem"
+    expected = "The chat says so clearly. The shop goes on. Later, the same chat goes on"
+
+    def break_it(self):
+        open_dispute(1941, send_receipt=False)
+        outside("/control?models=down", "POST")
+
+    def check(self):
+        status = say(1941, "How long do refunds take?")[0]
+        return [(status in (502, 504), f"a clear \"please try again\" (it said {status})")]
+
+    def repair(self): outside("/control", "POST")
+
+    def check_after(self):
+        upload(1941, 16.80)
+        return [(refunded(1941), "afterwards, the same dispute was finished")]
+
+
+SCENARIOS = [AgentDies, ToolsDie, ReceiptsDie, RoomsClosed, RefundWorkerDies, ModelsBusy, ModelsDown, OneBackend, AllBackends, AllWebsites, Machine, WorkersDie, NoWorkers, NoRedis, NoStore, StoreRepeats,
              DoubleClick, StripeDown, AnswerLost, SearchDown, DatabaseLines, BadVersion, NewVersion, Everything]
 
 
@@ -469,6 +653,7 @@ def send_customers_home():
     """k6 stops, and we wait until the last clicks are finished. Otherwise a payment that is
     just happening would look like lost money."""
     kubectl("exec", "job/k6", "-c", "k6", "--", "kill", "-INT", "1", must_work=False)
+    kubectl("exec", "job/disputes", "--", "python", "-c", "import os, signal; os.kill(1, signal.SIGTERM)", must_work=False)
     wait(60)
 
 
@@ -477,9 +662,11 @@ def audit():
     ours = python_in("backend", """
 import db, jobs, json
 with db.reading() as d:
-    rows = d.execute("SELECT id, status, total, payment_id, delivery_status, updated_at FROM purchases WHERE payment_id IS NOT NULL OR status IN ('waiting', 'paying', 'rejected', 'store')").fetchall()
+    rows = d.execute("SELECT id, status, total, payment_id, delivery_status, updated_at FROM purchases WHERE payment_id NOT LIKE 'pi_seed%' OR status IN ('waiting', 'paying', 'rejected', 'store')").fetchall()
+    disputes = d.execute("SELECT id, status, refund_cents FROM disputes").fetchall()
+    uploads = {row["status"]: row["n"] for row in d.execute("SELECT status, COUNT(*) AS n FROM uploads GROUP BY status")}
     told = d.execute("SELECT COUNT(*) AS n FROM notifications WHERE text LIKE 'Test payment%'").fetchone()['n']
-print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line()), 'given_up': jobs.how_many('failed-' + jobs.line())}))""")
+print(json.dumps({'rows': rows, 'told': told, 'disputes': disputes, 'uploads': uploads, 'waiting': jobs.how_many(jobs.line()), 'given_up': jobs.how_many('failed-' + jobs.line())}))""")
     book = outside("/book")
     if book["name"] != book_name:
         raise RuntimeError("the stand-in for Stripe has restarted, so its cash book is not complete")
@@ -490,7 +677,15 @@ print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line
         charged.setdefault(charge["purchase"], []).append(charge)
     paid = [row for row in ours["rows"] if row["status"] in ("paid", "refunded")]
     booked = {charge["id"] for charge in book["charges"]}
+    sent = {}
+    for part in book["parts"]:
+        sent.setdefault(part["name"], []).append(part["amount"])
+    promised = {f"dispute-{row['id']}": row["refund_cents"] for row in ours["disputes"] if row["status"] in ("approved", "refunded") and row["refund_cents"]}
     problems = {
+        "Disputes: refund sent twice": sum(len(amounts) > 1 for amounts in sent.values()),
+        "Disputes: refund approved, but not sent": sum(name not in sent for name in promised),
+        "Disputes: refund sent without a decision, or the wrong amount": sum(promised.get(name) != amounts[0] for name, amounts in sent.items()),
+        "Receipts without a result": sum(ours["uploads"].get(status, 0) for status in ("waiting", "checking", "failed")),
         "Customers charged twice": sum(len([c for c in all_ if c["id"] not in given_back]) > 1 for all_ in charged.values()),
         "Money taken, but the purchase is not paid": sum(
             purchases.get(number, {}).get("status") not in ("paid", "refunded") and any(c["id"] not in given_back for c in all_) for number, all_ in charged.items()),
@@ -501,7 +696,7 @@ print(json.dumps({'rows': rows, 'told': told, 'waiting': jobs.how_many(jobs.line
         "Payments that hang in the middle": sum(row["status"] == "paying" for row in ours["rows"]),
         "Payment messages missing or doubled": abs(ours["told"] - len(paid)),
     }
-    facts = {"Payments in Stripe's cash book": len(book["charges"]), "Stripe was asked again, and charged only once": sum(c["asked"] > 1 for c in book["charges"]),
+    facts = {"Disputes": len(ours["disputes"]), "Refunds of disputes": len(sent), "Receipts checked": ours["uploads"].get("done", 0), "Payments in Stripe's cash book": len(book["charges"]), "Stripe was asked again, and charged only once": sum(c["asked"] > 1 for c in book["charges"]),
              "Paid purchases in our database": len(paid), "Jobs still in the line": ours["waiting"], "Jobs given up after 5 tries": ours["given_up"]}
     return problems, facts
 
@@ -565,11 +760,12 @@ def main():
     switch_everything_on()
     print("\nSending the customers home...", flush=True)
     send_customers_home()
-    print("Comparing Stripe's cash book with our database. Late orders get up to 6 minutes...", flush=True)
+    print("Comparing Stripe's cash book with our database. Late orders and receipts get up to 25 minutes...", flush=True)
     try:
-        for _ in range(24):
+        for _ in range(100):  # a receipt whose pod crashed is taken again after 20 minutes
             problems, facts = audit()
-            if not problems["Paid, but the store never got the order"] and not problems["Payments that hang in the middle"]:
+            late = ("Paid, but the store never got the order", "Payments that hang in the middle", "Disputes: refund approved, but not sent", "Receipts without a result")
+            if not any(problems[name] for name in late):
                 break
             wait(15)
     except Exception as error:

@@ -20,7 +20,7 @@ spec:
             - topologyKey: kubernetes.io/hostname
               labelSelector:
                 matchExpressions:
-                  - {key: app, operator: In, values: [backend, website, worker, pretend-store, redis]}
+                  - {key: app, operator: In, values: [backend, website, worker, pretend-store, redis, agent, tools, receipts]}
       containers:
         - name: outside
           image: BACKEND_IMAGE

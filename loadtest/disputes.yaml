@@ -1,0 +1,29 @@
+# Pretend customers with a dispute (disputes.py)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: disputes
+  labels: {part-of: loadtest}
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {part-of: loadtest}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: disputes
+          image: BACKEND_IMAGE
+          command: ["python", "-u", "/loadtest/disputes.py"]
+          env:
+            - {name: SITE, value: "http://ENTRANCE"}  # the load balancer
+            - {name: PER_HOUR, value: "HOW_MANY"}
+            - {name: MINUTES, value: "HOW_LONG"}
+            - {name: FIRST_USER, value: "WHO_FIRST"}
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: files, mountPath: /loadtest}
+      volumes:
+        - name: files
+          configMap: {name: loadtest-files}

@@ -1,11 +1,13 @@
-"""Stand-ins for the two outside companies: SerpApi (search) and Stripe (payments).
+"""Stand-ins for the outside companies: SerpApi (search), Stripe (payments) and OpenRouter (AI models).
 As slow as the real ones, but free and without limits.
 
 The chaos test can break them (/control) and look into their cash book (/book)."""
 
 import asyncio
 import hashlib
+import json
 import random
+import re
 import secrets
 import time
 from urllib.parse import parse_qs
@@ -14,22 +16,24 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 
 app = FastAPI()
 
-mode = {"stripe": "ok", "search": "ok"}  # or "down". Stripe can also be "lost": it takes the money, but its answer never arrives
+mode = {"stripe": "ok", "search": "ok", "models": "ok"}  # or "down". Models can also be "busy": every fourth call fails. Stripe can also be "lost": it takes the money, but its answer never arrives
 opened = time.time()
 book_name = secrets.token_hex(4)  # another name means: we restarted, and the old book is gone
 charges = {}  # idempotency key -> the payment
-refunds = {}  # idempotency key -> the payment that was given back
+refunds = {}  # idempotency key -> what was given back
 
 
 @app.post("/control")
-def control(stripe: str = "ok", search: str = "ok"):
-    mode.update(stripe=stripe, search=search)
+def control(stripe: str = "ok", search: str = "ok", models: str = "ok"):
+    mode.update(stripe=stripe, search=search, models=models)
     return mode
 
 
 @app.get("/book")
 def book():
-    return {"name": book_name, "opened": opened, "charges": list(charges.values()), "refunds": list(refunds.values())}
+    whole = [refund["payment"] for refund in refunds.values() if not refund["amount"]]
+    parts = [refund for refund in refunds.values() if refund["amount"]]  # these come from disputes
+    return {"name": book_name, "opened": opened, "charges": list(charges.values()), "refunds": whole, "parts": parts}
 
 
 async def form(request):
@@ -101,5 +105,70 @@ def payments(customer: str):
 @app.post("/v1/refunds")
 async def give_back(request: Request, idempotency_key: str = Header()):
     fail_if_down("stripe")
-    refunds[idempotency_key] = (await form(request)).get("payment_intent")
+    data = await form(request)
+    await asyncio.sleep(random.uniform(0.3, 0.8))
+    refunds.setdefault(idempotency_key, {"payment": data.get("payment_intent"), "amount": int(data.get("amount", 0)), "name": data.get("metadata[name]")})
     return {"status": "succeeded"}
+
+
+@app.get("/v1/refunds")
+def refunds_of(payment_intent: str):
+    fail_if_down("stripe")
+    return {"data": [{"metadata": {"name": r["name"]}} for r in refunds.values() if r["payment"] == payment_intent]}
+
+
+# The AI models. They don't think: they know the few sentences of our pretend customers (disputes.py).
+
+
+async def think(shortest, longest):
+    if mode["models"] == "down" or (mode["models"] == "busy" and random.random() < 0.25):
+        raise HTTPException(429 if mode["models"] == "busy" else 503, "Too many people are asking")
+    await asyncio.sleep(random.uniform(shortest, longest))
+
+
+def say(content=None, tool=None, values=None):
+    message = {"role": "assistant", "content": content}
+    if tool:
+        message["tool_calls"] = [{"id": secrets.token_hex(4), "type": "function", "function": {"name": tool, "arguments": json.dumps(values)}}]
+    return {"choices": [{"message": message}], "usage": {"prompt_tokens": 1100, "completion_tokens": 300}}
+
+
+@app.post("/v1/chat/completions")
+async def chat(request: Request):
+    messages = (await request.json())["messages"]
+    task, last = messages[0]["content"], messages[-1]
+    if task.startswith("You read documents"):  # Qwen, looking at a receipt
+        await think(1.2, 1.8)
+        text = last["content"][0]["text"]
+        total, day = re.search(r"TOTAL\W*([\d.]+)", text), re.search(r"(\d\d)/(\d\d)/(\d{4})", text)
+        return say(json.dumps({"merchant": "Pretend store" if "Pretend" in text else None, "date": f"{day[3]}-{day[1]}-{day[2]}" if day else None,
+                               "total": float(total[1]) if total else None, "items": [], "orders_to_ai": []}))
+    if task.startswith("You read messages"):  # GPT-OSS, understanding a customer
+        await think(1, 2.5)
+        text = last["content"]
+        payment = re.search(r"Pretend store, (\d\d)/(\d\d)/(\d{4}), \$([\d.]+)", text)
+        if payment:
+            return say(json.dumps({"kind": "payment", "merchant": "Pretend store", "date": f"{payment[3]}-{payment[1]}-{payment[2]}", "amount": float(payment[4])}))
+        return say(json.dumps({"kind": "question", "question": text}))
+    # GPT-OSS, working out an answer: first it searches, then it answers with what it found
+    await think(1, 2.5)
+    if last["role"] != "tool":
+        return say(tool="search_policy", values={"question": "How long do refunds take?"})
+    rules = json.loads(last["content"]).get("rules", [])
+    return say(tool="give_answer", values={"answer": "It takes some days." if rules else None, "rules": [rule["id"] for rule in rules[:1]], "customer_data": False})
+
+
+@app.post("/v1/embeddings")
+async def embeddings(request: Request):
+    texts = (await request.json())["input"]
+    await think(0.2, 0.4)
+    # Always the same numbers for the same text
+    numbers = lambda text: [random.Random(text).random() for _ in range(1)] + [random.Random(f"{text}{n}").random() for n in range(1023)]
+    return {"data": [{"index": at, "embedding": numbers(text)} for at, text in enumerate(texts)], "usage": {"prompt_tokens": 30}}
+
+
+@app.post("/v1/rerank")
+async def rerank(request: Request):
+    documents = (await request.json())["documents"]
+    await think(0.2, 0.5)
+    return {"results": [{"index": at, "relevance_score": 0.9 - at / 100} for at in range(len(documents))]}

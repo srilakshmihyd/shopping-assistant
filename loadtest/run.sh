@@ -8,19 +8,25 @@
 #   ./loadtest/run.sh spike      2,100 customers within one minute (add a number to change it)
 #   ./loadtest/run.sh stress     1,000 more every 3 minutes, up to 5,000: where is the limit?
 #   ./loadtest/run.sh soak       500 customers for an hour: does something slowly get worse?
-#   ./loadtest/run.sh chaos      break 17 things while 500 customers are shopping, and write a report (about 45 minutes)
+#   ./loadtest/run.sh disputes 500 20   customers with a dispute: 500 an hour, for 20 minutes (chat, receipt, decision, refund)
+#   ./loadtest/run.sh chaos      break 24 things while 500 customers are shopping, and write a report (about an hour)
+#   ./loadtest/run.sh chaos agent    only the scenarios with "agent" in their name
 #   ./loadtest/run.sh all        smoke, spike, stress and chaos, one after another (about an hour and a half)
 #   ./loadtest/run.sh report     show the last report again
 #   ./loadtest/run.sh slow-store 5   the pretend store needs 5 seconds for each order (0 = normal)
 #   ./loadtest/run.sh stop       back to normal
 #
 # Test mode means: the database "shop_test" instead of "shop", and stand-ins for
-# SerpApi and Stripe. Real data is not touched. Real visitors see the test data until "stop".
+# SerpApi, Stripe and the AI models. The locked rooms are the real ones (./cloud.sh sandbox-on). Real data is not touched. Real visitors see the test data until "stop".
 set -euo pipefail
 cd "$(dirname "$0")"
+export KUBECONFIG=$HOME/.kube/config # always the shop's cluster, whatever this tab is used for
+
+# All programs that use the database. They must go into test mode together.
+PROGRAMS="deployment/backend deployment/worker deployment/agent deployment/tools deployment/receipts"
 
 save-files() {
-  kubectl create configmap loadtest-files --from-file=outside.py --from-file=users.js --from-file=listeners.py \
+  kubectl create configmap loadtest-files --from-file=outside.py --from-file=users.js --from-file=listeners.py --from-file=disputes.py \
     --dry-run=client -o yaml | kubectl apply -f -
 }
 
@@ -31,6 +37,8 @@ entrance() { kubectl get gateway entrance -o jsonpath='{.status.addresses[0].val
 in-test-mode() { # only the test database knows this customer
   curl -s -m 10 -H "Cookie: session=load-1" "http://$(entrance)/api/state" | grep -q user1@example.com
 }
+
+agent-in-test-mode() { [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Cookie: session=load-1" "http://$(entrance)/api/chat")" = 200 ]; }
 
 forget-searches() { # only those of the test database, so every test starts with the same work
   kubectl exec deployment/redis -- redis-cli EVAL \
@@ -57,17 +65,52 @@ run-test() { # how many customers, seconds until all have arrived, seconds that 
   kubectl logs -f job/k6 -c listeners
 }
 
+start-disputes() { # how many an hour, for how many minutes
+  # Each run takes other customers, because each pretend payment can be disputed only once.
+  first=$(kubectl exec deployment/backend -- python -c "import db
+with db.reading() as d: print(d.execute('SELECT COALESCE(MAX(user_id), 0) + 1 AS n FROM disputes WHERE user_id < 1900').fetchone()['n'])")
+  save-files
+  kubectl delete job disputes --ignore-not-found
+  sed -e "s|HOW_MANY|$1|" -e "s|HOW_LONG|$2|" -e "s|WHO_FIRST|$first|" -e "s|ENTRANCE|$(entrance)|" -e "s|BACKEND_IMAGE|$(live-image)|" \
+    disputes.yaml | kubectl apply -f -
+  until kubectl get pods -l job-name=disputes -o name 2>/dev/null | grep -q pod; do sleep 2; done
+  kubectl wait --for=condition=ready pod -l job-name=disputes --timeout=10m
+}
+
+show-size() { # every 30 seconds: how many pods, rooms and machines
+  while sleep 30; do
+    rooms=$(KUBECONFIG=$HOME/.kube/sandbox kubectl get pods -n openshell --no-headers 2>/dev/null | grep -c "^default--receipt" || true)
+    machines=$(KUBECONFIG=$HOME/.kube/sandbox kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
+    kubectl get deployment agent tools receipts --no-headers 2>/dev/null |
+      awk -v r="$rooms" -v m="$machines" '{printf "%s %s  ", $1, $2} END {printf "locked rooms %s  sandbox machines %s\n", r, m}' | sed "s|^|        $(date +%H:%M:%S)  |"
+  done
+}
+
+disputes() {
+  in-test-mode && agent-in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
+  KUBECONFIG=$HOME/.kube/sandbox kubectl get pods -n openshell >/dev/null || { echo "The locked rooms are off. Run first: ./cloud.sh sandbox-on"; exit 1; }
+  start-disputes "$1" "$2"
+  echo "$1 disputes an hour for $2 minutes. If Cloud Shell disconnects, the test goes on: kubectl logs job/disputes"
+  show-size &
+  size=$!
+  trap 'kill $size 2>/dev/null || true' EXIT
+  kubectl logs -f job/disputes
+}
+
 chaos() { # the breaking itself is in chaos.py
   in-test-mode || { echo "The site is not in test mode. Run first: ./loadtest/run.sh start"; exit 1; }
   trap : INT # after Ctrl+C, chaos.py first repairs everything
   customers=$(mktemp)
-  run-test 500 60 3600 > "$customers" 2>&1 &
+  run-test 500 60 4800 > "$customers" 2>&1 &
+  start-disputes 200 75 >/dev/null &
   echo "500 customers are coming. We start in 2 minutes, when they are all shopping."
   sleep 120
   ENTRANCE=$(entrance) CUSTOMERS=500 python3 chaos.py "$@" || true
   echo "What the 500 customers saw, everything together:"
   kubectl logs job/k6 -c k6 --tail=60 | grep -E "http_req_failed|checks_succeeded|step:page|step:pay" || true
-  kubectl delete job k6 --ignore-not-found
+  echo "What the customers with a dispute saw:"
+  kubectl logs job/disputes --tail=45 || true
+  kubectl delete job k6 disputes --ignore-not-found
 }
 
 passed() { # did the last test reach its goals?
@@ -88,8 +131,7 @@ wait-until-quiet() { # every test starts with the same number of pods
 }
 
 wait-for-site() {
-  kubectl rollout status deployment/backend --timeout=10m
-  kubectl rollout status deployment/worker --timeout=10m
+  for program in $PROGRAMS; do kubectl rollout status "$program" --timeout=12m; done
 }
 
 case "${1:-}" in
@@ -98,17 +140,19 @@ case "${1:-}" in
     sed "s|BACKEND_IMAGE|$(live-image)|" outside.yaml | kubectl apply -f -
     kubectl rollout restart deployment/outside # an empty cash book, and the newest outside.py
     kubectl rollout status deployment/outside --timeout=10m
-    kubectl set env deployment/backend deployment/worker DB_NAME=shop_test \
+    # shellcheck disable=SC2086
+    kubectl set env $PROGRAMS DB_NAME=shop_test OPENROUTER_API_KEY=pretend \
+      BRAIN_URL=http://outside:8002/v1 QWEN_URL=http://outside:8002/v1 EMBED_URL=http://outside:8002/v1 RERANK_URL=http://outside:8002/v1 \
       SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend SERPAPI_PER_DAY=1000000 \
       STRIPE_URL=http://outside:8002/v1 STRIPE_SECRET_KEY=sk_test_pretend
     wait-for-site
     if ! kubectl exec deployment/backend -- python -c \
-      "import payments, stores; assert 'outside' in payments.STRIPE_URL and 'outside' in stores.SERPAPI_URL"; then
+      "import payments, stores, policy_tables; assert 'outside' in payments.STRIPE_URL and 'outside' in stores.SERPAPI_URL"; then
       echo "The live version is too old for this test. Wait until the build is green, then try again."
       exec ./run.sh stop
     fi
     kubectl exec -i deployment/backend -- python - < seed.py
-    until in-test-mode; do echo "Waiting for the site..."; sleep 5; done
+    until in-test-mode && agent-in-test-mode; do echo "Waiting for the site..."; sleep 5; done
     echo "Ready: your site is in TEST MODE."
     echo "Second tab: ./loadtest/run.sh watch     Then here: ./loadtest/run.sh smoke"
     echo "When you are finished: ./loadtest/run.sh stop"
@@ -124,6 +168,7 @@ case "${1:-}" in
     for ((size = 1000; size <= most; size += 1000)); do stages+="60s:$size 120s:$size "; done
     STAGES="${stages% }" STEP=1000 run-test "$most" $((most / 1000 * 180 - 120)) 120
     ;;
+  disputes) disputes "${2:-500}" "${3:-20}" ;;
   chaos) chaos "${@:2}" ;;
   all)
     ./run.sh smoke
@@ -148,12 +193,14 @@ case "${1:-}" in
   stop)
     kubectl set env deployment/pretend-store SLOW_SECONDS-
     # A minus at the end removes a setting, so the pods use the real ones again.
-    kubectl set env deployment/backend deployment/worker DB_NAME- SERPAPI_URL- SERPAPI_KEY- SERPAPI_PER_DAY- STRIPE_URL- STRIPE_SECRET_KEY-
+    # shellcheck disable=SC2086
+    kubectl set env $PROGRAMS DB_NAME- SERPAPI_URL- SERPAPI_KEY- SERPAPI_PER_DAY- STRIPE_URL- STRIPE_SECRET_KEY- \
+      OPENROUTER_API_KEY- BRAIN_URL- QWEN_URL- EMBED_URL- RERANK_URL-
     wait-for-site
     kubectl delete deployment,service,job -l part-of=loadtest
     kubectl delete configmap loadtest-files --ignore-not-found
-    if in-test-mode; then echo "STILL IN TEST MODE. Run stop again."; exit 1; fi
+    if in-test-mode || agent-in-test-mode; then echo "STILL IN TEST MODE. Run stop again."; exit 1; fi
     echo "Your site is back to normal."
     ;;
-  *) sed -n '2,15p' run.sh ;;
+  *) sed -n '2,18p' run.sh ;;
 esac
