@@ -147,7 +147,7 @@ night() {
   kubectl scale deployment --all --replicas=0
   db-off || echo "The database may need a few more minutes to stop. That is fine."
   if gcloud container clusters describe sandbox --zone="$SANDBOX_ZONE" >/dev/null 2>&1; then
-    echo "The cluster 'sandbox' is still on and costs about 4 dollars a day. To delete it: ./cloud.sh sandbox-off"
+    echo "The cluster 'sandbox' is still on and costs about 6 dollars a day. To delete it: ./cloud.sh sandbox-off"
   fi
 }
 
@@ -210,7 +210,9 @@ evidence-storage() {
 }
 
 SANDBOX_ZONE=us-central1-a
-SANDBOX_MACHINES=4  # at most. Google adds one when a locked room finds no space, and removes it later
+# At most. Google adds one when a locked room finds no space, and removes it later. A machine has room for
+# about 6. Few big machines instead of many small ones, because our Google limit is on disk space (500 GB).
+SANDBOX_MACHINES=3
 SANDBOX_KUBE=$HOME/.kube/sandbox  # its own file, so a command for one cluster never hits the other
 
 ## sandbox-on: create the cluster with the locked rooms, and connect it to the shop (COSTS MONEY)
@@ -220,7 +222,7 @@ sandbox-on() {
     gcloud container clusters update sandbox --zone="$SANDBOX_ZONE" --node-pool=default-pool \
       --enable-autoscaling --min-nodes=1 --max-nodes="$SANDBOX_MACHINES"
   else
-    ask "This creates a second cluster that costs about 4 dollars a day until you run sandbox-off."
+    ask "This creates a second cluster that costs about 6 dollars a day until you run sandbox-off."
     nodes="sandbox-nodes@$PROJECT.iam.gserviceaccount.com"
     if ! gcloud iam service-accounts describe "$nodes" >/dev/null 2>&1; then
       gcloud iam service-accounts create sandbox-nodes
@@ -232,19 +234,22 @@ sandbox-on() {
       --member="serviceAccount:$nodes" --role=roles/artifactregistry.reader >/dev/null
     # Ubuntu, because OpenShell needs Landlock, and Google's own Linux doesn't have it.
     KUBECONFIG=$SANDBOX_KUBE gcloud container clusters create sandbox --zone="$SANDBOX_ZONE" \
-      --num-nodes=1 --enable-autoscaling --min-nodes=1 --max-nodes="$SANDBOX_MACHINES" --machine-type=e2-standard-2 --disk-size=50 --image-type=UBUNTU_CONTAINERD \
+      --num-nodes=1 --enable-autoscaling --min-nodes=1 --max-nodes="$SANDBOX_MACHINES" --machine-type=e2-standard-4 --disk-size=30 --image-type=UBUNTU_CONTAINERD \
       --enable-ip-alias --enable-dataplane-v2 --workload-pool="$PROJECT.svc.id.goog" --service-account="$nodes"
   fi
 
   sandbox-kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.15/sandbox.yaml
   sandbox-kubectl -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=10m
-  # It lets in only programs with a pass from the shop's cluster.
+  # It lets in only programs with a pass from the shop's cluster. And "empty_dir": a locked room gets no disk
+  # of its own. We don't need one, and 16 rooms with 2 GB each used up our Google limit.
   helm --kubeconfig "$SANDBOX_KUBE" upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell \
     --version 0.1.14 --namespace openshell --create-namespace \
     --set server.telemetryEnabled=false \
     --set server.oidc.issuer="https://container.googleapis.com/v1/projects/$PROJECT/locations/$REGION/clusters/$CLUSTER" \
     --set-string 'gatewayConfig.openshell\.gateway\.oidc.admin_role=' \
     --set-string 'gatewayConfig.openshell\.gateway\.oidc.user_role=' \
+    --set-string 'gatewayConfig.openshell\.drivers\.kubernetes.workspace_volume=empty_dir' \
+    --set server.workspaceDefaultStorageSize=1Gi \
     --set resources.requests.cpu=250m --set resources.requests.memory=512Mi \
     --wait --timeout 15m
 
