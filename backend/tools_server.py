@@ -22,6 +22,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 from starlette.responses import JSONResponse
 
+import agent_metrics
 import agent_tools
 import memory
 import policy_search
@@ -156,4 +157,5 @@ def app():
 if __name__ == "__main__":
     if len(get_setting("TOOLS_KEY", "")) < 32:
         raise SystemExit("TOOLS_KEY is missing or too short.")
+    agent_metrics.start()
     uvicorn.run(app(), host="0.0.0.0", port=8002, log_level="warning")

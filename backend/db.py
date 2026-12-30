@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     result TEXT,                     -- JSON: what we read, for the agent and for a person
     created_at DOUBLE PRECISION NOT NULL
 );
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS choices TEXT;  -- JSON: buttons under this message
 ALTER TABLE uploads ADD COLUMN IF NOT EXISTS dispute_id INTEGER REFERENCES disputes(id);
 -- Indexes work like the index of a book: they find a user's rows without reading them all.
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);

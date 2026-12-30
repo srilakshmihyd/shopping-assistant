@@ -53,9 +53,12 @@ spec:
             - {name: files, mountPath: /etc/grafana/provisioning/datasources/numbers.yaml, subPath: numbers.yaml}
             - {name: files, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml}
             - {name: files, mountPath: /dashboards/shop.json, subPath: shop.json}
+            - {name: agent, mountPath: /dashboards/agent.json, subPath: agent.json}
       volumes:
         - name: files
           configMap: {name: grafana-files}
+        - name: agent
+          configMap: {name: grafana-agent}  # k8s/agent-dashboard.yaml
 ---
 # Google's helper: lets Grafana and KEDA read the managed Prometheus.
 apiVersion: apps/v1

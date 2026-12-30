@@ -19,6 +19,7 @@ from functools import cache
 
 from google.cloud import storage
 
+import agent_metrics
 import cases
 import evidence
 from agent_tools import DAYS_OFF, same_merchant
@@ -105,6 +106,7 @@ def take():
 
 
 async def check(upload):
+    start = time.time()
     files = json.loads(upload["files"])
     if upload["tries"] > MOST_TRIES:  # it crashed the worker again and again
         await asyncio.to_thread(finish, upload, "failed", None, FAILED)
@@ -117,11 +119,16 @@ async def check(upload):
     except Exception as error:
         print(f"Upload {upload['id']}, try {upload['tries']}: {error if isinstance(error, evidence.EvidenceError) else type(error).__name__}", flush=True)
         if upload["tries"] >= MOST_TRIES:
+            agent_metrics.RECEIPTS.labels("failed").inc(len(files))
             await asyncio.to_thread(finish, upload, "failed", None, FAILED)
         else:
             await asyncio.to_thread(try_later, upload)
         return
     payment = await asyncio.to_thread(find_payment, upload)
+    agent_metrics.RECEIPT_SECONDS.observe(time.time() - start)
+    for answer in answers:
+        seen = "suspicious" if answer.get("suspicious") else "read"
+        agent_metrics.RECEIPTS.labels(seen if "rejected" not in answer else "malware" if answer["rejected"] == "malware" else "rejected").inc()
     lines = [f"{file['name']}: {explain(answer, payment)}" for file, answer in zip(files, answers)]
     if await asyncio.to_thread(finish, upload, "done", answers, "\n".join(lines)) and upload["dispute_id"]:
         await asyncio.to_thread(cases.decide, upload["user_id"], upload["dispute_id"], say_it=True)

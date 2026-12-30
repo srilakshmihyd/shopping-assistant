@@ -259,3 +259,5 @@ summary { width: fit-content; padding-block: 6px; font-weight: 600; cursor: poin
 textarea { font: inherit; padding: 10px 12px; border: 1.5px solid #8c887d; border-radius: 8px; resize: vertical; }
 .case-chat { display: flex; flex-direction: column; align-items: start; gap: 10px; max-height: 480px; overflow-y: auto; }
 @media (max-width: 860px) { .case-columns { grid-template-columns: minmax(0, 1fr); gap: 0; } .case-row { gap: 12px; padding: 14px; } }
+.help-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.help-choices button { min-height: 40px; padding: 6px 14px; border-color: var(--blue); border-radius: 20px; color: var(--blue); font-size: 15px; }

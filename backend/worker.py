@@ -11,6 +11,7 @@ import time
 import redis
 import redis.asyncio
 
+import agent_metrics
 import cases
 import jobs
 import uploads
@@ -179,6 +180,7 @@ async def make_rounds():
 
 async def main():
     create_tables()
+    agent_metrics.start()
     # When Kubernetes stops this pod: finish the jobs in our hands, and take no new ones.
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
     print("Worker is running", flush=True)

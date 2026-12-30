@@ -6,9 +6,11 @@ the models ourselves, we only change the settings BRAIN_URL and QWEN_URL.
 
 import asyncio
 import random
+import time
 
 import httpx
 
+import agent_metrics
 from config import get_setting
 from web import web_client
 
@@ -38,7 +40,21 @@ def is_provider_problem(response):
 
 
 async def post(which, path, body, waits=(1, 3, 9)):
-    """Every call to a model goes through here. If it fails for a moment, we wait and try again."""
+    """Every call to a model goes through here, and is counted."""
+    start = time.perf_counter()
+    result = "failed"
+    try:
+        response = await try_to_post(which, path, body, waits)
+        result = "ok"
+        agent_metrics.count_usage(which, response.json().get("usage") or {})
+        return response
+    finally:
+        agent_metrics.MODEL_CALLS.labels(which, result).inc()
+        agent_metrics.MODEL_SECONDS.labels(which).observe(time.perf_counter() - start)
+
+
+async def try_to_post(which, path, body, waits):
+    """If it fails for a moment, we wait and try again."""
     async with web_client(timeout=60) as client:
         for wait in (*waits, None):
             try:
@@ -57,6 +73,7 @@ async def post(which, path, body, waits=(1, 3, 9)):
                 if wait is None or not (busy or strange):
                     response.raise_for_status()
                     return response
+            agent_metrics.MODEL_RETRIES.labels(which).inc()
             # The random part stops everybody from coming back at the same moment.
             await asyncio.sleep(wait + random.random())
 

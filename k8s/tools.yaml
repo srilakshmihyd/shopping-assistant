@@ -20,10 +20,12 @@ spec:
           command: ["python", "tools_server.py"]
           ports:
             - containerPort: 8002
+            - {containerPort: 9100, name: metrics}  # numbers for the dashboard
           envFrom:
             - secretRef: {name: shop-secrets}
           env:
             - {name: DB_POOL_SIZE, value: "3"}
+            - {name: METRICS_PORT, value: "9100"}
           resources:
             requests: {cpu: 250m, memory: 512Mi}
           readinessProbe:
@@ -55,3 +57,6 @@ spec:
             matchLabels: {app: backend}
       ports:
         - port: 8002
+    # Prometheus may read the numbers. There is nothing secret in them.
+    - ports:
+        - port: 9100

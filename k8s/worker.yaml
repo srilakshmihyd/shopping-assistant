@@ -29,12 +29,15 @@ spec:
         - name: worker
           image: us-central1-docker.pkg.dev/deplymentagent/shop/backend:VERSION  # filled in by cloudbuild.yaml on every push
           command: ["python", "worker.py"]
+          ports:
+            - {containerPort: 9100, name: metrics}  # numbers for the dashboard
           envFrom:
             - secretRef: {name: shop-secrets}
           env:
             - {name: REDIS_URL, value: "redis://redis:6379"}
             - {name: PRETEND_STORE_URL, value: "http://pretend-store:8001"}
             - {name: DB_POOL_SIZE, value: "2"}
+            - {name: METRICS_PORT, value: "9100"}
             - {name: EVIDENCE_BUCKET, value: "deplymentagent-evidence"}
             - {name: EVIDENCE_IMAGE, value: "us-central1-docker.pkg.dev/deplymentagent/shop/evidence:VERSION"}
             - {name: OPENSHELL_ADDRESS, value: "openshell.openshell.svc.cluster.local:8080"}

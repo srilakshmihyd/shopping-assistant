@@ -63,9 +63,12 @@ export default function HelpChat({ user, withAccount, news }) {
     }
   }
 
-  async function send(event) {
+  function send(event) {
     event.preventDefault()
-    const said = text.trim()
+    say(text.trim())
+  }
+
+  async function say(said) {
     if (!said || busy) return
     const before = chat
     setText('')
@@ -118,6 +121,11 @@ export default function HelpChat({ user, withAccount, news }) {
       </header>
       <div className="help-messages" role="log">
         {chat.messages.map((m, i) => <p key={i} className={`help-message ${m.from}`}>{m.text}</p>)}
+        {!busy && !chat.waitingFor && chat.messages.at(-1)?.choices?.length > 0 && (
+          <div className="help-choices">
+            {chat.messages.at(-1).choices.map((c) => <button key={c.text} onClick={() => say(c.text)}>{c.label}</button>)}
+          </div>
+        )}
         {(busy || chat.waitingFor) && <p className="muted">{busy || chat.waitingFor}</p>}
         {problem && <p className="problem" role="alert">{problem}</p>}
         <div ref={end} />

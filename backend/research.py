@@ -18,6 +18,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, ValidationError
 
+import agent_metrics
 import model
 import tools_client
 
@@ -122,6 +123,9 @@ async def use_tools(state):
             values = {}
         wanted.append((call["function"]["name"], values if isinstance(values, dict) else {}))
     found = await tools_client.use_tools(state["user_id"], state["chat_id"], wanted)
+    for (name, _), result in zip(wanted, found):
+        known_name = name if name in {tool["function"]["name"] for tool in state["tools"]} else "unknown"
+        agent_metrics.TOOLS.labels(known_name, "error" if "error" in result else "ok").inc()
     answers = [{"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result, ensure_ascii=False)} for call, result in zip(calls, found)]
     # Every call needs an answer, also those above our limit.
     rest = [{"role": "tool", "tool_call_id": call["id"], "content": '{"error": "Too many at once."}'} for call in state["messages"][-1]["tool_calls"][5:]]
@@ -130,6 +134,7 @@ async def use_tools(state):
 
 
 async def check(state):
+    agent_metrics.ROUNDS.observe(state["rounds"])
     rules = {rule["id"]: rule for name, _, result in state["results"] if name == "search_policy" for rule in result.get("rules", [])}
     has_data = state["has_case"] or any(name in ("check_transaction", "past_disputes", "evidence_result") and "error" not in result for name, _, result in state["results"])
     outcome = {"answer": DONT_KNOW, "sources": [], "known": False, "rules": list(rules.values()), "tools": [name for name, _, _ in state["results"]]}

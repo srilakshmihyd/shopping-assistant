@@ -15,8 +15,9 @@ import json
 import time
 from datetime import date, datetime, timezone
 
+import agent_metrics
 import payments
-from checklist import KINDS, Case, judge
+from checklist import KINDS, PROBLEMS, WHAT_WENT_WRONG, Case, judge
 from db import database, reading
 from notify import notify
 from purchases import get_items, purchase_name
@@ -61,7 +62,8 @@ def decide(user_id, dispute_id, say_it=False):
         if change:
             save(db, dispute, change, "checklist", outcome.reason, outcome.cents)
         if say_it:
-            say(db, dispute["chat_id"], outcome.text)
+            choices = what_choices() if outcome.text == WHAT_WENT_WRONG else None
+            say(db, dispute["chat_id"], outcome.text, choices)
         return outcome.text
 
 
@@ -72,12 +74,21 @@ def save(db, dispute, status, by, reason, cents=0):
         " needs_person = CASE WHEN %s = 'waiting' THEN COALESCE(needs_person, %s) ELSE needs_person END WHERE id = %s",
         (status, by, reason, cents, now, now if status == "rejected" else None, status, reason, dispute["id"]),
     )
+    agent_metrics.DECISIONS.labels(status, "person" if "@" in by else "checklist").inc()
     if status == "approved":
         db.jobs.append(("dispute", dispute["id"]))  # a worker pays
 
 
-def say(db, chat_id, text):
-    db.execute("INSERT INTO chat_messages (chat_id, sender, text, created_at) VALUES (%s, 'assistant', %s, %s)", (chat_id, text, time.time()))
+def say(db, chat_id, text, choices=None):
+    db.execute(
+        "INSERT INTO chat_messages (chat_id, sender, text, choices, created_at) VALUES (%s, 'assistant', %s, %s, %s)",
+        (chat_id, text, json.dumps(choices) if choices else None, time.time()),
+    )
+
+
+def what_choices():
+    """Buttons for "what went wrong?". A click can't be misunderstood."""
+    return [{"label": label, "text": label} for label in PROBLEMS]
 
 
 def status_text(dispute):

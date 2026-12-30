@@ -1,12 +1,15 @@
 """The help chat's addresses for the website. The thinking is in agent.py."""
 
 import asyncio
+import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import agent
+import agent_metrics
+import cases
 import memory
 import uploads
 from accounts import require_user
@@ -53,18 +56,24 @@ async def send_message(message: Message, user=Depends(require_user)):
         stop("You have sent a lot of messages today. Please come back tomorrow.", DAY)
 
     chat = await asyncio.to_thread(find_chat, user["id"]) or await asyncio.to_thread(new_chat, user["id"])
+    start = time.time()
     try:
         async with asyncio.timeout(MOST_SECONDS):
-            text = await agent.reply_to(user["id"], chat["id"], chat["messages"], message.text)
+            reply = await agent.reply_to(user["id"], chat["id"], chat["messages"], message.text)
     except TimeoutError:
+        agent_metrics.ANSWERS.labels("research", "too_slow").inc()
         print("Chat: too slow", flush=True)
         raise HTTPException(504, "This takes too long just now. Please send your message again in a minute.")
     except Exception as error:  # a model or the database didn't answer, or not in the right form
         # The message is not saved, so sending it again is a new try.
+        agent_metrics.ANSWERS.labels("research", "error").inc()
         print(f"Chat: {type(error).__name__}", flush=True)
         raise HTTPException(502, "I could not read your message just now. Please send it again.")
-    await asyncio.to_thread(save, chat["id"], message.text, text)
-    return {"messages": [{"from": "assistant", "text": text}]}
+    finally:
+        agent_metrics.ANSWER_SECONDS.observe(time.time() - start)
+    agent_metrics.ANSWERS.labels(reply["way"], reply["result"]).inc()
+    await asyncio.to_thread(save, chat["id"], message.text, reply)
+    return {"messages": [{"from": "assistant", "text": reply["text"], "choices": reply["choices"]}]}
 
 
 @router.post("/chat/files")
@@ -114,8 +123,10 @@ def find_chat(user_id):
         if not chat:
             return None
         messages = db.execute(
-            "SELECT sender AS \"from\", text FROM chat_messages WHERE chat_id = %s ORDER BY id DESC LIMIT 100", (chat["id"],)
+            "SELECT sender AS \"from\", text, choices FROM chat_messages WHERE chat_id = %s ORDER BY id DESC LIMIT 100", (chat["id"],)
         ).fetchall()
+        for message in messages:
+            message["choices"] = json.loads(message["choices"] or "[]")
         checking = uploads.is_checking(db, chat["id"])
     return {"id": chat["id"], "messages": messages[::-1], "checking": checking}
 
@@ -126,7 +137,7 @@ def new_chat(user_id):
     return {"id": chat["id"], "messages": [], "checking": False}
 
 
-def save(chat_id, said, answered):
+def save(chat_id, said, reply):
     with database() as db:
         uploads.add_message(db, chat_id, "user", said)
-        uploads.add_message(db, chat_id, "assistant", answered)
+        cases.say(db, chat_id, reply["text"], reply["choices"])

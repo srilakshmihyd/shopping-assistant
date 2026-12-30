@@ -1,0 +1,1290 @@
+# The dashboard "Agent" in Grafana, and where its numbers come from (backend/agent_metrics.py).
+# The backend's own numbers are collected in monitoring.yaml.
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: worker
+spec:
+  selector:
+    matchLabels: {app: worker}
+  endpoints:
+    - {port: metrics, interval: 15s}
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: tools
+spec:
+  selector:
+    matchLabels: {app: tools}
+  endpoints:
+    - {port: metrics, interval: 15s}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-agent
+data:
+  agent.json: |
+    {
+     "uid": "agent",
+     "title": "Agent",
+     "timezone": "browser",
+     "refresh": "15s",
+     "time": {
+      "from": "now-1h",
+      "to": "now"
+     },
+     "schemaVersion": 39,
+     "panels": [
+      {
+       "id": 1,
+       "type": "stat",
+       "title": "Messages",
+       "description": "In the time chosen at the top right",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_answers_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 2,
+       "type": "stat",
+       "title": "Wait, p95",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 1
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (increase(agent_answer_seconds_bucket[$__range])))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 3,
+       "type": "stat",
+       "title": "I don't know",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_answers_total{result=\"dont_know\"}[$__range])) / sum(increase(agent_answers_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 4,
+       "type": "stat",
+       "title": "Refused",
+       "description": "Tricks, or false alarms. Read some of them when this rises.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_answers_total{result=\"refused\"}[$__range])) / sum(increase(agent_answers_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 5,
+       "type": "stat",
+       "title": "Failed or too slow",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 1
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_answers_total{result=~\"error|too_slow\"}[$__range])) / sum(increase(agent_answers_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 6,
+       "type": "stat",
+       "title": "Dollars",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "currencyUSD",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 3
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum (increase(agent_dollars_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 7,
+       "type": "row",
+       "title": "QUALITY AND SAFETY",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 8,
+       "type": "timeseries",
+       "title": "How do messages end?",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (result) (increase(agent_answers_total[5m]))",
+         "legendFormat": "{{result}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 9,
+       "type": "timeseries",
+       "title": "Decisions about disputes",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 5,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (result, by) (increase(agent_decisions_total[5m]))",
+         "legendFormat": "{{result}} by {{by}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 10,
+       "type": "timeseries",
+       "title": "Tools that the model chose",
+       "description": "Many errors: improve the description of that tool",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (tool, result) (increase(agent_tool_calls_total[5m]))",
+         "legendFormat": "{{tool}} {{result}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 11,
+       "type": "row",
+       "title": "SPEED",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 12,
+       "type": "timeseries",
+       "title": "How long do customers wait?",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.5, sum by (le) (rate(agent_answer_seconds_bucket[5m])))",
+         "legendFormat": "middle",
+         "interval": "15s"
+        },
+        {
+         "refId": "B",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(agent_answer_seconds_bucket[5m])))",
+         "legendFormat": "p95",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 13,
+       "type": "timeseries",
+       "title": "One call to each model, p95",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 14,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le, model) (rate(agent_model_seconds_bucket[5m])))",
+         "legendFormat": "{{model}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 14,
+       "type": "timeseries",
+       "title": "Failed calls and retries",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 14,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (model) (increase(agent_model_retries_total[5m]))",
+         "legendFormat": "{{model}} tried again",
+         "interval": "15s"
+        },
+        {
+         "refId": "B",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (model) (increase(agent_model_calls_total{result=\"failed\"}[5m]))",
+         "legendFormat": "{{model}} failed",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 15,
+       "type": "timeseries",
+       "title": "Receipts",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (result) (increase(agent_receipts_total[5m]))",
+         "legendFormat": "{{result}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 16,
+       "type": "timeseries",
+       "title": "How long is a receipt checked?",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 8,
+        "y": 22,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.5, sum by (le) (rate(agent_receipt_seconds_bucket[10m])))",
+         "legendFormat": "middle",
+         "interval": "15s"
+        },
+        {
+         "refId": "B",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(agent_receipt_seconds_bucket[10m])))",
+         "legendFormat": "p95",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 17,
+       "type": "timeseries",
+       "title": "Rounds of thinking",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 16,
+        "y": 22,
+        "w": 8,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(rate(agent_rounds_sum[5m])) / sum(rate(agent_rounds_count[5m]))",
+         "legendFormat": "average",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 18,
+       "type": "row",
+       "title": "SIZE: WHAT WOULD OUR OWN MODELS NEED?",
+       "collapsed": false,
+       "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 1
+       },
+       "panels": []
+      },
+      {
+       "id": 19,
+       "type": "stat",
+       "title": "Model calls per message",
+       "description": "GPT-OSS only",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 6,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 1
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_model_calls_total{model=\"BRAIN\"}[$__range])) / sum(increase(agent_answers_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 20,
+       "type": "stat",
+       "title": "Tokens read per call",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 6,
+        "y": 31,
+        "w": 6,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_tokens_total{model=\"BRAIN\",direction=\"in\"}[$__range])) / sum(increase(agent_model_calls_total{model=\"BRAIN\"}[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 21,
+       "type": "stat",
+       "title": "Tokens written per call",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 31,
+        "w": 6,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 0
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum(increase(agent_tokens_total{model=\"BRAIN\",direction=\"out\"}[$__range])) / sum(increase(agent_model_calls_total{model=\"BRAIN\"}[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 22,
+       "type": "stat",
+       "title": "Dollars per 1,000 messages",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 18,
+        "y": 31,
+        "w": 6,
+        "h": 4
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "currencyUSD",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "decimals": 2
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "1000 * sum (increase(agent_dollars_total[$__range])) / sum(increase(agent_answers_total[$__range]))",
+         "legendFormat": "",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background_solid",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 23,
+       "type": "timeseries",
+       "title": "Tokens a second",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "sum by (model, direction) (rate(agent_tokens_total[5m]))",
+         "legendFormat": "{{model}} {{direction}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 24,
+       "type": "timeseries",
+       "title": "Calls a minute",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "numbers"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 8
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "short",
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         },
+         "min": 0,
+         "custom": {
+          "lineWidth": 2,
+          "fillOpacity": 12,
+          "showPoints": "never",
+          "spanNulls": 60000
+         }
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "numbers"
+         },
+         "expr": "60 * sum by (model) (rate(agent_model_calls_total[5m]))",
+         "legendFormat": "{{model}}",
+         "interval": "15s"
+        }
+       ],
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      }
+     ],
+     "editable": true
+    }

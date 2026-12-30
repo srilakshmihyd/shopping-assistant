@@ -25,6 +25,19 @@ HOLIDAY_DAYS = 4  # more, from December 15 to January 5
 
 ASKS_FOR_PERSON = "the customer asks for a person"
 
+WHAT_WENT_WRONG = "Please tell me what went wrong with it."
+
+# The buttons in the chat, and what they mean
+PROBLEMS = {
+    "My receipt shows a lower total": "wrong_amount",
+    "It never arrived": "not_received",
+    "It arrived damaged": "damaged",
+    "I got the wrong product": "wrong_product",
+    "Only a part arrived": "missing_part",
+    "I was charged twice": "charged_twice",
+    "I don't know this payment": "unknown_payment",
+}
+
 KINDS = {
     "wrong_amount": "wrong amount",
     "charged_twice": "charged twice",
@@ -72,7 +85,7 @@ def judge(case):
     if case.checking:
         return Outcome("wait", "I'm still checking your files.")
     if not case.kind:
-        return Outcome("need", "Please tell me what went wrong with it.")
+        return Outcome("need", WHAT_WENT_WRONG)
 
     outcome = RULES.get(case.kind, ask_person)(case)
     if (case.opened - case.paid).days > time_limit(case):
