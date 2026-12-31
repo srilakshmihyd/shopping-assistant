@@ -32,7 +32,7 @@ for result in ("answered", "dont_know", "refused", "error", "too_slow"):
 for result in ("approved", "rejected", "waiting"):
     for by in ("checklist", "person"):
         DECISIONS.labels(result, by)
-for name in ("BRAIN", "QWEN", "EMBED", "RERANK"):
+for name in ("READER", "BRAIN", "QWEN", "EMBED", "RERANK"):
     MODEL_RETRIES.labels(name)
     for result in ("ok", "failed"):
         MODEL_CALLS.labels(name, result)

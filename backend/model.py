@@ -2,6 +2,9 @@
 
 vLLM understands the same kind of request as OpenRouter. So later, when we run
 the models ourselves, we only change the settings BRAIN_URL and QWEN_URL.
+
+READER and BRAIN are two jobs. For OpenRouter both are the big GPT-OSS 120b. Our own GPT-OSS 20b is trained
+only for the job of BRAIN. As READER it understood 34 of 40 messages, and the 120b understood all 40.
 """
 
 import asyncio
@@ -15,7 +18,8 @@ from config import get_setting
 from web import web_client
 
 MODELS = {
-    "BRAIN": "openai/gpt-oss-120b",  # understands the customer
+    "READER": "openai/gpt-oss-120b",  # understands the customer's message, and fills in a form (agent.py)
+    "BRAIN": "openai/gpt-oss-120b",  # chooses the tools and works out the answer (research.py)
     "QWEN": "qwen/qwen3-vl-8b-instruct",  # looks at pictures
     "EMBED": "qwen/qwen3-embedding-8b",  # turns text into numbers, to search by meaning
     "RERANK": "qwen/qwen3-reranker-8b",  # says how well a text answers a question
@@ -24,6 +28,10 @@ MODELS = {
 
 class ModelError(Exception):
     """The model gave no useful answer. The customer can try again."""
+
+
+class NoForm(ModelError):
+    """The model did answer, but with normal words and not in our form. The words are the text of this error."""
 
 
 def message_of(response):
@@ -98,8 +106,12 @@ async def ask(which, messages, max_tokens=4000):
     """Returns the part of the model's answer between { and }, as text."""
     try:
         answer = (await send(which, {"messages": messages, "max_tokens": max_tokens}))["content"]
+        if "{" not in answer:
+            raise NoForm(answer)
         # Models like to put ```json around their answer.
         return answer[answer.index("{") : answer.rindex("}") + 1]
+    except NoForm:
+        raise
     except Exception as error:
         raise ModelError(f"{which} did not answer: {type(error).__name__}") from error
 
@@ -110,8 +122,9 @@ async def ask_with_tools(which, messages, tools, max_tokens=4000):
         message = await send(which, {"messages": messages, "max_tokens": max_tokens, **({"tools": tools} if tools else {})})
     except Exception as error:
         raise ModelError(f"{which} did not answer: {type(error).__name__} {getattr(getattr(error, 'response', None), 'status_code', '')}") from error
-    # Its own thoughts go back to it in the next round, so it doesn't lose the thread. vLLM and OpenRouter have different names for them.
-    thoughts = "reasoning_details" if address(which) == OPENROUTER else "reasoning"
+    # Its own thoughts go back to it in the next round, so it doesn't lose the thread.
+    # Everybody has another name for them: OpenRouter, vLLM, and NVIDIA Dynamo. The first one that is there goes back.
+    thoughts = next((name for name in ("reasoning_details", "reasoning", "reasoning_content") if message.get(name)), None)
     return {"role": "assistant", **{name: message[name] for name in ("content", "tool_calls", thoughts) if message.get(name)}}
 
 

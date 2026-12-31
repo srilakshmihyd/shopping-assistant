@@ -223,4 +223,5 @@ def finish(upload, status, result, text):
         ).rowcount
         if changed:
             add_message(db, upload["chat_id"], "assistant", text)
+            db.news_for.add(upload["user_id"])  # an open page shows it at once
         return bool(changed)

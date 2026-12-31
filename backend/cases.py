@@ -64,6 +64,7 @@ def decide(user_id, dispute_id, say_it=False):
         if say_it:
             choices = what_choices() if outcome.text == WHAT_WENT_WRONG else None
             say(db, dispute["chat_id"], outcome.text, choices)
+            db.news_for.add(user_id)  # an open page shows it at once
         return outcome.text
 
 

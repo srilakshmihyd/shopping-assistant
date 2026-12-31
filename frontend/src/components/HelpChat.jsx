@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api.js'
+import { api, askAgent } from '../api.js'
 
 const MAX_FILES = 4
 const MAX_BYTES = 10 * 1024 * 1024
@@ -10,6 +10,7 @@ export default function HelpChat({ user, withAccount, news }) {
   const [chat, setChat] = useState({ messages: [], waitingFor: null, canUpload: false })
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(null) // what we are waiting for
+  const [steps, setSteps] = useState([]) // what the agent did so far for this answer
   const [problem, setProblem] = useState(null)
   const end = useRef(null)
   const input = useRef(null)
@@ -28,16 +29,16 @@ export default function HelpChat({ user, withAccount, news }) {
     if (showing && !working.current) load().catch(() => {})
   }, [news])
 
-  // While our files are checked or a refund is sent, ask every 5 seconds if there is news.
+  // The server tells us when our files are checked or a refund is sent. In case that gets lost, we also look ourselves.
   useEffect(() => {
     if (!showing || !chat.waitingFor) return
-    const timer = setInterval(() => !working.current && load().catch(() => {}), 5000)
+    const timer = setInterval(() => !working.current && load().catch(() => {}), 15000)
     return () => clearInterval(timer)
   }, [showing, chat.waitingFor])
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
-  }, [chat, busy])
+  }, [chat, busy, steps])
 
   // While we wait for an answer the field is switched off, so give the cursor back afterwards.
   useEffect(() => {
@@ -60,6 +61,7 @@ export default function HelpChat({ user, withAccount, news }) {
     } finally {
       working.current = false
       setBusy(null)
+      setSteps([])
     }
   }
 
@@ -73,7 +75,7 @@ export default function HelpChat({ user, withAccount, news }) {
     const before = chat
     setText('')
     setChat({ ...before, messages: [...before.messages, { from: 'user', text: said }] })
-    if (!(await run('One moment…', () => api('POST', '/chat', { text: said })))) {
+    if (!(await run('One moment…', () => askAgent(said, (step) => setSteps((before) => (before.includes(step) ? before : [...before, step])))))) {
       // It was not saved. Put the text back, so nobody has to type it twice.
       setChat(before)
       setText(said)
@@ -126,7 +128,8 @@ export default function HelpChat({ user, withAccount, news }) {
             {chat.messages.at(-1).choices.map((c) => <button key={c.text} onClick={() => say(c.text)}>{c.label}</button>)}
           </div>
         )}
-        {(busy || chat.waitingFor) && <p className="muted">{busy || chat.waitingFor}</p>}
+        {steps.map((step) => <p key={step} className="muted">{step}</p>)}
+        {(busy || chat.waitingFor) && !steps.length && <p className="muted">{busy || chat.waitingFor}</p>}
         {problem && <p className="problem" role="alert">{problem}</p>}
         <div ref={end} />
       </div>

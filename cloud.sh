@@ -188,6 +188,42 @@ agent-email() {
   kubectl rollout status deployment backend --timeout=10m
 }
 
+# ---------- Our own models on rented GPUs (see gpu/), instead of OpenRouter ----------
+
+## own-models: the agent asks our own GPUs. Back with: ./cloud.sh openrouter
+own-models() {
+  echo "The id of a pod is in Runpod under its name, like w2agu6u315fpa6."
+  read -r -p "Id of the pod with the 2 GPUs (GPT-OSS): " gpt
+  read -r -p "Id of the pod with Qwen: " qwen
+  read -r -s -p "Password of the models (you don't see it while you paste): " password; echo
+  for pod in "$gpt" "$qwen"; do
+    # An empty request with the right password: the model complains about the request (400 or 422), not about the password (401).
+    code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' -X POST "https://$pod-8888.proxy.runpod.net/v1/chat/completions" \
+      -H "Content-Type: application/json" -H @<(echo "Authorization: Bearer $password") -d '{}') || true
+    case $code in
+      400 | 422) echo "$pod: ready" ;;
+      401) echo "$pod: the password is wrong. Nothing was changed."; exit 1 ;;
+      *) echo "$pod doesn't answer (code $code). Nothing was changed."; exit 1 ;;
+    esac
+  done
+  kubectl create secret generic own-models --dry-run=client -o yaml --from-file=BRAIN_KEY=<(printf %s "$password") --from-file=QWEN_KEY=<(printf %s "$password") \
+    --from-literal=BRAIN_URL="https://$gpt-8888.proxy.runpod.net/v1" --from-literal=BRAIN_MODEL=trained \
+    --from-literal=QWEN_URL="https://$qwen-8888.proxy.runpod.net/v1" --from-literal=QWEN_MODEL=qwen | kubectl apply -f -
+  kubectl set env deployment/agent deployment/receipts --from=secret/own-models
+  kubectl rollout status deployment/agent --timeout=10m
+  kubectl rollout status deployment/receipts --timeout=10m
+  echo "The agent uses your own models now. Before you stop the GPU pods: ./cloud.sh openrouter"
+}
+
+## openrouter: the agent asks OpenRouter again. Do this BEFORE you stop the GPU pods
+openrouter() {
+  kubectl set env deployment/agent deployment/receipts BRAIN_URL- BRAIN_MODEL- BRAIN_KEY- QWEN_URL- QWEN_MODEL- QWEN_KEY-
+  kubectl delete secret own-models --ignore-not-found
+  kubectl rollout status deployment/agent --timeout=10m
+  kubectl rollout status deployment/receipts --timeout=10m
+  echo "The agent uses OpenRouter again. Now you can stop the GPU pods."
+}
+
 # ---------- Receipts: private storage, and the cluster with the locked rooms ----------
 
 ## evidence-storage: create the private storage for customers' receipts (once)

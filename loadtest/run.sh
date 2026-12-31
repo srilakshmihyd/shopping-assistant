@@ -157,7 +157,7 @@ case "${1:-}" in
     kubectl rollout status deployment/outside --timeout=10m
     # shellcheck disable=SC2086
     kubectl set env $PROGRAMS DB_NAME=shop_test OPENROUTER_API_KEY=pretend \
-      BRAIN_URL=http://outside:8002/v1 QWEN_URL=http://outside:8002/v1 EMBED_URL=http://outside:8002/v1 RERANK_URL=http://outside:8002/v1 \
+      READER_URL=http://outside:8002/v1 BRAIN_URL=http://outside:8002/v1 QWEN_URL=http://outside:8002/v1 EMBED_URL=http://outside:8002/v1 RERANK_URL=http://outside:8002/v1 \
       SERPAPI_URL=http://outside:8002/search SERPAPI_KEY=pretend SERPAPI_PER_DAY=1000000 \
       STRIPE_URL=http://outside:8002/v1 STRIPE_SECRET_KEY=sk_test_pretend
     wait-for-site
@@ -211,7 +211,7 @@ case "${1:-}" in
     # A minus at the end removes a setting, so the pods use the real ones again.
     # shellcheck disable=SC2086
     kubectl set env $PROGRAMS DB_NAME- SERPAPI_URL- SERPAPI_KEY- SERPAPI_PER_DAY- STRIPE_URL- STRIPE_SECRET_KEY- \
-      OPENROUTER_API_KEY- BRAIN_URL- QWEN_URL- EMBED_URL- RERANK_URL-
+      OPENROUTER_API_KEY- READER_URL- BRAIN_URL- QWEN_URL- EMBED_URL- RERANK_URL-
     wait-for-site
     kubectl delete deployment,service,job -l part-of=loadtest
     kubectl delete configmap loadtest-files --ignore-not-found

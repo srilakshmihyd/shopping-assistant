@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import agent_metrics
 import model
+import steps
 import tools_client
 
 MOST_ROUNDS = 6  # then it must answer with what it has
@@ -122,6 +123,7 @@ async def use_tools(state):
         except ValueError:
             values = {}
         wanted.append((call["function"]["name"], values if isinstance(values, dict) else {}))
+        steps.show(steps.OF_TOOLS.get(call["function"]["name"]))
     found = await tools_client.use_tools(state["user_id"], state["chat_id"], wanted)
     for (name, _), result in zip(wanted, found):
         known_name = name if name in {tool["function"]["name"] for tool in state["tools"]} else "unknown"
@@ -167,16 +169,16 @@ def unknown_numbers(answer, known_text):
 
 @cache
 def graph():
-    steps = StateGraph(State)
+    plan = StateGraph(State)
     for name, step in (("prepare", prepare), ("think", think), ("use_tools", use_tools), ("remind", remind), ("check", check)):
-        steps.add_node(name, step)
-    steps.add_edge(START, "prepare")
-    steps.add_edge("prepare", "think")
-    steps.add_conditional_edges("think", next_step, ["use_tools", "remind", "check"])
-    steps.add_edge("remind", "think")
-    steps.add_edge("use_tools", "think")
-    steps.add_edge("check", END)
-    return steps.compile()
+        plan.add_node(name, step)
+    plan.add_edge(START, "prepare")
+    plan.add_edge("prepare", "think")
+    plan.add_conditional_edges("think", next_step, ["use_tools", "remind", "check"])
+    plan.add_edge("remind", "think")
+    plan.add_edge("use_tools", "think")
+    plan.add_edge("check", END)
+    return plan.compile()
 
 
 async def find_answer(user_id, chat_id, question, words, payment_date=None, length=None, case=None):

@@ -5,12 +5,15 @@ import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 import agent
 import agent_metrics
 import cases
 import memory
+import news
+import steps
 import uploads
 from accounts import require_user
 from db import database, reading
@@ -48,13 +51,46 @@ class Message(BaseModel):
 
 
 @router.post("/chat")
-async def send_message(message: Message, user=Depends(require_user)):
+async def send_message(message: Message, request: Request, user=Depends(require_user)):
+    """The answer in one piece. Or, for a page that asks for "text/event-stream": first the steps, live, and then the answer."""
     who = f"user {user['id']}"
     if not await asyncio.to_thread(allow, "chat", who, 15, MINUTE):
         stop("That was a lot of messages. Please wait a minute.", MINUTE)
     if not await asyncio.to_thread(allow, "chat", who, 200, DAY):
         stop("You have sent a lot of messages today. Please come back tomorrow.", DAY)
+    if "text/event-stream" not in request.headers.get("accept", ""):
+        return await answer(message, user)
+    shown = steps.listen()
+    # A task of its own: when the customer closes the page, the agent still finishes, and the answer is in the chat later.
+    work = asyncio.create_task(answer(message, user))
+    unfinished.add(work)
+    work.add_done_callback(unfinished.discard)
+    work.add_done_callback(lambda _: shown.put_nowait(None))
+    return StreamingResponse(live(shown, work, user["id"]), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
+
+unfinished = set()  # Python may throw away a task that nobody holds
+
+
+async def live(shown, work, user_id):
+    """Server-sent events: {"step": ...} again and again, then {"answer": ...} or {"problem": ...}."""
+    event = lambda data: f"data: {json.dumps(data)}\n\n"
+    try:
+        while (step := await shown.get()) is not None:
+            yield event({"step": step})
+    finally:
+        if not work.done():  # the line broke. When the answer is ready, the page hears about it in the usual way
+            work.add_done_callback(lambda _: asyncio.get_running_loop().run_in_executor(None, news.tell, [user_id]))
+    try:
+        yield event({"answer": work.result()})
+    except HTTPException as problem:
+        yield event({"problem": problem.detail})
+    except Exception as error:
+        print(f"Chat: {type(error).__name__}", flush=True)
+        yield event({"problem": "I could not read your message just now. Please send it again."})
+
+
+async def answer(message, user):
     chat = await asyncio.to_thread(find_chat, user["id"]) or await asyncio.to_thread(new_chat, user["id"])
     start = time.time()
     try:

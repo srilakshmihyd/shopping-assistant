@@ -145,7 +145,7 @@ async def chat(request: Request):
                                "total": float(total[1]) if total else None, "items": [], "orders_to_ai": []}))
     if task.startswith("You read messages"):  # GPT-OSS, understanding a customer
         await think(1, 2.5)
-        text = last["content"]
+        text = json.loads(re.search(r"The customer's new message: (.*)\n\nFill in", last["content"], re.S)[1])
         payment = re.search(r"Pretend store, (\d\d)/(\d\d)/(\d{4}), \$([\d.]+)", text)
         if payment:
             return say(json.dumps({"kind": "payment", "merchant": "Pretend store", "date": f"{payment[3]}-{payment[1]}-{payment[2]}", "amount": float(payment[4])}))

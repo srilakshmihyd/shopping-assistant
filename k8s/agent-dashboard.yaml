@@ -1561,7 +1561,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(increase(agent_model_calls_total{model=\"BRAIN\"}[$__range])) / sum(increase(agent_answers_total[$__range]))",
+         "expr": "sum(increase(agent_model_calls_total{model=~\"READER|BRAIN\"}[$__range])) / sum(increase(agent_answers_total[$__range]))",
          "legendFormat": "",
          "interval": "15s"
         }
@@ -1614,7 +1614,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(increase(agent_tokens_total{model=\"BRAIN\",direction=\"in\"}[$__range])) / sum(increase(agent_model_calls_total{model=\"BRAIN\"}[$__range]))",
+         "expr": "sum(increase(agent_tokens_total{model=~\"READER|BRAIN\",direction=\"in\"}[$__range])) / sum(increase(agent_model_calls_total{model=~\"READER|BRAIN\"}[$__range]))",
          "legendFormat": "",
          "interval": "15s"
         }
@@ -1667,7 +1667,7 @@ data:
           "type": "prometheus",
           "uid": "numbers"
          },
-         "expr": "sum(increase(agent_tokens_total{model=\"BRAIN\",direction=\"out\"}[$__range])) / sum(increase(agent_model_calls_total{model=\"BRAIN\"}[$__range]))",
+         "expr": "sum(increase(agent_tokens_total{model=~\"READER|BRAIN\",direction=\"out\"}[$__range])) / sum(increase(agent_model_calls_total{model=~\"READER|BRAIN\"}[$__range]))",
          "legendFormat": "",
          "interval": "15s"
         }
